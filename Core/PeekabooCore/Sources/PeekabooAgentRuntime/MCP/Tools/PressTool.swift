@@ -63,6 +63,11 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
                 minimum: 1,
                 maximum: 100,
                 default: 1),
+            "accept_dispatched": SchemaBuilder.boolean(
+                description: "Continue after an accepted but unverified chord. " +
+                    "Refused, partial, or indeterminate delivery still stops the sequence. " +
+                    "Observe the target before retrying an unverified sequence.",
+                default: false),
             "delay": SchemaBuilder.integer(
                 description: "Optional delay between chord presses in milliseconds. Default: 100.",
                 minimum: 0,
@@ -284,6 +289,7 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
         var chordSequence = DesktopActionSequenceAccumulator()
         var completedPresses = 0
         var allChordsConfirmedNoChange = true
+        let requiredOutcome = parameters.successPolicy == .confirmed ? "confirmed" : "confirmed or dispatched"
         do {
             for repetition in 0..<parameters.count {
                 for (index, chord) in chords.enumerated() {
@@ -294,9 +300,14 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
                     if let outcome = result.outcome {
                         _ = try UIAutomationActionResultSemantics.requireAcceptedOutcome(
                             result,
-                            policy: MCPDeliveredUnverifiedInput.successPolicy(for: outcome),
+                            // This build accepts delivered-but-unverified chords by default;
+                            // `accept_dispatched` widens that to every dispatched outcome.
+                            policy: parameters.successPolicy == .confirmedOrDispatched
+                                ? parameters.successPolicy
+                                : MCPDeliveredUnverifiedInput.successPolicy(for: outcome),
                             operation: "Raw chord \(chord.displayValue)",
-                            rejectedOutcomeMessage: "Raw chord \(chord.displayValue) did not return a confirmed outcome.")
+                            rejectedOutcomeMessage: "Raw chord \(chord.displayValue) did not return " +
+                                "a \(requiredOutcome) outcome.")
                         allChordsConfirmedNoChange = allChordsConfirmedNoChange &&
                             outcome.state == .confirmedNoChange
                         let step = DesktopActionSequenceAccumulator.Step.reportedOutcome(
@@ -402,6 +413,7 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
         return PressSequenceFailure(
             failure: failure,
             compatibility: PressFailureCompatibility(
+                completedPresses: completedPresses,
                 prefixDisposition: chordDisposition,
                 leafFailure: leafFailure))
     }
@@ -591,10 +603,17 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
     }
 
     private static func executionParameters(arguments: ToolArguments) throws -> PressExecutionParameters {
+        let acceptance = arguments.getValue(for: "accept_dispatched")
+        guard acceptance == nil || acceptance == .bool(true) || acceptance == .bool(false) else {
+            throw PressToolValidationError(message: "accept_dispatched must be a boolean")
+        }
+        let successPolicy: DesktopActionOutcome.SuccessPolicy =
+            acceptance == .bool(true) ? .confirmedOrDispatched : .confirmed
         let parameters = try PressExecutionParameters(
             count: arguments.validatedInt("count") ?? 1,
             delay: arguments.validatedInt("delay") ?? 100,
-            hold: arguments.validatedInt("hold") ?? 50)
+            hold: arguments.validatedInt("hold") ?? 50,
+            successPolicy: successPolicy)
         guard (1...100).contains(parameters.count) else {
             throw PressToolValidationError(message: "count must be between 1 and 100")
         }
@@ -641,12 +660,18 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
 }
 
 struct PressFailureCompatibility {
-    static let none = PressFailureCompatibility(reportsEmittedUnits: false, emittedUnits: nil)
+    static let none = PressFailureCompatibility(completedPresses: nil, reportsEmittedUnits: false, emittedUnits: nil)
 
+    let completedPresses: Int?
     let reportsEmittedUnits: Bool
     let emittedUnits: Int?
 
-    init(prefixDisposition: DesktopActionMutationDisposition, leafFailure: DesktopActionFailure) {
+    init(
+        completedPresses: Int,
+        prefixDisposition: DesktopActionMutationDisposition,
+        leafFailure: DesktopActionFailure)
+    {
+        self.completedPresses = completedPresses
         let leafDispatched = leafFailure.outcome.dispatchState.mutationDispatched
         self.reportsEmittedUnits = prefixDisposition.mutationDispatched || leafDispatched
         let knownUnits = (prefixDisposition.unitCount?.rawValue ?? 0) +
@@ -654,14 +679,19 @@ struct PressFailureCompatibility {
         self.emittedUnits = knownUnits > 0 ? knownUnits : nil
     }
 
-    private init(reportsEmittedUnits: Bool, emittedUnits: Int?) {
+    private init(completedPresses: Int?, reportsEmittedUnits: Bool, emittedUnits: Int?) {
+        self.completedPresses = completedPresses
         self.reportsEmittedUnits = reportsEmittedUnits
         self.emittedUnits = emittedUnits
     }
 
     var fields: [String: Value] {
-        guard self.reportsEmittedUnits else { return [:] }
-        return ["emitted_units": self.emittedUnits.map(Value.int) ?? .null]
+        var fields: [String: Value] = [:]
+        fields["total_presses"] = self.completedPresses.map(Value.int)
+        if self.reportsEmittedUnits {
+            fields["emitted_units"] = self.emittedUnits.map(Value.int) ?? .null
+        }
+        return fields
     }
 }
 
@@ -673,6 +703,7 @@ private struct PressExecutionParameters {
     let count: Int
     let delay: Int
     let hold: Int
+    let successPolicy: DesktopActionOutcome.SuccessPolicy
 }
 
 private struct PressSequenceRun {

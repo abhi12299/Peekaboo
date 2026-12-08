@@ -159,16 +159,45 @@ enum DetachedAXWindowEnumerationWorker {
                 application: application,
                 processIdentifier: request.processIdentifier,
                 deadline: deadline))
+        var descriptors = inventory.descriptors
+        var incomplete = inventory.incomplete
+        // Upstream fallback: a window named only by AXFocusedWindow or AXMainWindow, whatever its Space.
+        let limit = max(0, request.maximumWindowCount)
+        let lookup = AXWindowLookup(
+            application: application,
+            processIdentifier: request.processIdentifier,
+            messagingTimeout: { self.remainingMessagingTimeout(until: deadline) },
+            readAttribute: { element, name in
+                let read = self.rawAttributeRead(name, of: element, deadline: deadline)
+                incomplete = incomplete || read.isIncomplete
+                return read.error == .success ? read.value : nil
+            })
+        let additionalWindows = lookup.additionalWindows(
+            excluding: Set(descriptors.compactMap { $0.windowID.flatMap(CGWindowID.init(exactly:)) }))
+        incomplete = incomplete || descriptors.count + additionalWindows.count > limit
+        for window in additionalWindows.prefix(max(0, limit - descriptors.count)) {
+            guard let read = self.readDescriptor(
+                window,
+                expectedProcessIdentifier: request.processIdentifier,
+                deadline: deadline)
+            else {
+                incomplete = true
+                continue
+            }
+            descriptors.append(read.descriptor)
+            incomplete = incomplete || read.incomplete
+        }
+        let timedOut = inventory.timedOut || ContinuousClock.now >= deadline
         try self.validateIdentity(request)
         // `reportedWindowCount` is the raw AXWindows count plus any exact off-Space windows found
-        // outside it. This worker does not apply renderability filtering: every successfully read row
-        // produces a descriptor, and any deadline, read, owner, or maximum-count shortfall sets
-        // `incomplete`.
+        // outside it; focused/main-only rows can exceed it. This worker does not apply renderability
+        // filtering: every successfully read row produces a descriptor, and any deadline, read, owner,
+        // or maximum-count shortfall sets `incomplete`.
         return DetachedAXWindowEnumerationResult(
-            descriptors: inventory.descriptors,
+            descriptors: descriptors,
             focusedWindowID: focusedWindowID,
-            timedOut: inventory.timedOut,
-            incomplete: inventory.incomplete || focusedWindowRead.incomplete || focusedWindowIDRead.incomplete,
+            timedOut: timedOut,
+            incomplete: incomplete || focusedWindowRead.incomplete || focusedWindowIDRead.incomplete,
             reportedWindowCount: inventory.reportedWindowCount)
     }
 
@@ -282,11 +311,8 @@ enum DetachedAXWindowEnumerationWorker {
         guard AXUIElementGetPid(window, &ownerPID) == .success,
               self.isExpectedOwner(
                   observedProcessIdentifier: ownerPID,
-                  expectedProcessIdentifier: expectedProcessIdentifier)
-        else {
-            return nil
-        }
-        guard let values = self.descriptorValues(window, deadline: deadline) else { return nil }
+                  expectedProcessIdentifier: expectedProcessIdentifier),
+              let values = self.descriptorValues(window, deadline: deadline) else { return nil }
 
         let title = AXDescriptorReader.stringValue(values[0]) ?? ""
         let position = AXDescriptorReader.cgPointValue(values[1])

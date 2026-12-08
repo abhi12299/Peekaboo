@@ -97,7 +97,7 @@ extension WindowManagementService {
         for app in appsOutput.data.applications
             where app.isUsableForBroadAutomationDiscovery
         {
-            let windows = try await self.windows(for: app.name)
+            let windows = try await self.windows(for: "PID:\(app.processIdentifier)")
             matches.append(contentsOf: windows.filter {
                 $0.title.localizedCaseInsensitiveContains(substring)
             })
@@ -120,10 +120,7 @@ extension WindowManagementService {
                     snapshot.ownerProcessStartIdentity == originalIdentity.ownerProcessStartIdentity,
                     SystemIdentityResolver.processStartIdentity(ownerPID) == snapshot.ownerProcessStartIdentity
                 {
-                    return [windowInfo.withExactAXState(
-                        title: snapshot.title,
-                        bounds: snapshot.bounds,
-                        isMinimized: snapshot.isMinimized)]
+                    return [windowInfo.withExactAXState(snapshot)]
                 }
             }
             return [windowInfo]
@@ -140,27 +137,10 @@ extension WindowManagementService {
         }).value,
             snapshot.windowID == id,
             SystemIdentityResolver.processStartIdentity(snapshot.ownerProcessIdentifier) ==
-            snapshot.ownerProcessStartIdentity
+            snapshot.ownerProcessStartIdentity,
+            let window = snapshot.windowRequiringCompleteBounds()
         {
-            let identity = WindowMutationIdentity(
-                windowID: id,
-                ownerProcessIdentifier: snapshot.ownerProcessIdentifier,
-                ownerProcessStartIdentity: snapshot.ownerProcessStartIdentity,
-                capturedBounds: snapshot.bounds,
-                isMinimized: snapshot.isMinimized)
-            return [ServiceWindowInfo(
-                windowID: id,
-                title: snapshot.title,
-                bounds: snapshot.bounds,
-                isMinimized: snapshot.isMinimized,
-                isMainWindow: false,
-                windowLevel: 0,
-                alpha: 1,
-                index: 0,
-                isOffScreen: true,
-                layer: 0,
-                isOnScreen: false,
-                mutationIdentity: identity)]
+            return [window]
         }
         throw PeekabooError.windowNotFound(criteria: "windowId \(id)")
     }
@@ -179,7 +159,6 @@ extension WindowManagementService {
 
             if let windowFromID = try await self.findWindowByTitleUsingWindowID(
                 titleSubstring: titleSubstring,
-                appIdentifier: appIdentifier,
                 app: app)
             {
                 return windowFromID
@@ -278,7 +257,6 @@ extension WindowManagementService {
 
     func findWindowByTitleUsingWindowID(
         titleSubstring: String,
-        appIdentifier: String,
         app: ServiceApplicationInfo) async throws -> Element?
     {
         guard let runningApp = NSRunningApplication(processIdentifier: app.processIdentifier),
@@ -287,7 +265,7 @@ extension WindowManagementService {
             throw NotFoundError.application(app.name)
         }
 
-        let windows = try await self.windows(for: appIdentifier)
+        let windows = try await self.windows(for: "PID:\(app.processIdentifier)")
         guard let match = windows.first(where: { $0.title.localizedCaseInsensitiveContains(titleSubstring) }) else {
             return nil
         }
@@ -306,16 +284,11 @@ extension WindowManagementService {
             guard let runningApp = NSRunningApplication(processIdentifier: app.processIdentifier),
                   RunningApplicationProcessIdentity.resolve(runningApp) == app.processIdentifier
             else { continue }
-            let appElement = Element(AXUIElementCreateApplication(app.processIdentifier))
-
-            guard let windows = appElement.windows() else { continue }
-            for window in windows {
-                if let windowID = self.windowIdentityService.getWindowID(from: window),
-                   Int(windowID) == id
-                {
-                    self.logger.debug("Matched window id \(id) in app \(app.name)")
-                    return window
-                }
+            if let windowID = CGWindowID(exactly: id),
+               let handle = self.windowIdentityService.findWindow(byID: windowID, in: runningApp)
+            {
+                self.logger.debug("Matched window id \(id) in app \(app.name)")
+                return handle.element
             }
         }
 
@@ -324,6 +297,14 @@ extension WindowManagementService {
 }
 
 extension ServiceWindowInfo {
+    /// Accessibility geometry is optional. A missing rectangle keeps this window's CoreGraphics bounds.
+    func withExactAXState(_ snapshot: BoundedAXWindowIdentitySnapshot) -> ServiceWindowInfo {
+        self.withExactAXState(
+            title: snapshot.title,
+            bounds: snapshot.bounds ?? self.bounds,
+            isMinimized: snapshot.isMinimized)
+    }
+
     func withExactAXState(title: String, bounds: CGRect, isMinimized: Bool) -> ServiceWindowInfo {
         ServiceWindowInfo(
             windowID: self.windowID,
@@ -363,8 +344,32 @@ struct BoundedAXWindowIdentitySnapshot: Sendable, Equatable {
     let ownerProcessIdentifier: pid_t
     let ownerProcessStartIdentity: UInt64
     let title: String
-    let bounds: CGRect
+    let bounds: CGRect?
     let isMinimized: Bool
+
+    /// An Accessibility-only window still needs a reported rectangle. Title and minimized state are not a frame.
+    func windowRequiringCompleteBounds() -> ServiceWindowInfo? {
+        guard let bounds = self.bounds else { return nil }
+        let identity = WindowMutationIdentity(
+            windowID: self.windowID,
+            ownerProcessIdentifier: self.ownerProcessIdentifier,
+            ownerProcessStartIdentity: self.ownerProcessStartIdentity,
+            capturedBounds: bounds,
+            isMinimized: self.isMinimized)
+        return ServiceWindowInfo(
+            windowID: self.windowID,
+            title: self.title,
+            bounds: bounds,
+            isMinimized: self.isMinimized,
+            isMainWindow: false,
+            windowLevel: 0,
+            alpha: 1,
+            index: 0,
+            isOffScreen: true,
+            layer: 0,
+            isOnScreen: false,
+            mutationIdentity: identity)
+    }
 }
 
 struct BoundedAXWindowScanReceipt: Sendable, Equatable {
@@ -425,7 +430,7 @@ enum BoundedAXWindowIdentityScanner {
         }
         guard let windows else { return nil }
 
-        guard let snapshot = self.scanWindows(
+        let enumeratedSnapshot = self.scanWindows(
             windows,
             remainingTimeout: { self.remainingCallTimeout(until: deadline) },
             applyTimeout: { AXUIElementSetMessagingTimeout($0, $1) },
@@ -436,7 +441,25 @@ enum BoundedAXWindowIdentityScanner {
                     ownerProcessIdentifier: processIdentifier,
                     ownerProcessStartIdentity: processStartIdentity)
             })
-        else { return nil }
+        let snapshot: BoundedAXWindowIdentitySnapshot? = if let enumeratedSnapshot {
+            enumeratedSnapshot
+        } else if let window = AXWindowLookup(
+            application: application,
+            processIdentifier: processIdentifier,
+            messagingTimeout: { self.remainingCallTimeout(until: deadline) }).findWindow(byID: requestedID),
+            let timeout = self.remainingCallTimeout(until: deadline)
+        {
+            AXChildWindowMessagingTimeout.perform(on: window, timeout: timeout) {
+                self.snapshot(
+                    from: $0,
+                    requestedID: requestedID,
+                    ownerProcessIdentifier: processIdentifier,
+                    ownerProcessStartIdentity: processStartIdentity)
+            }
+        } else {
+            nil
+        }
+        guard let snapshot else { return nil }
         return self.validatedSnapshot(
             snapshot,
             expectedReceipt: BoundedAXWindowScanReceipt(
@@ -472,20 +495,45 @@ enum BoundedAXWindowIdentityScanner {
         ownerProcessStartIdentity: UInt64) -> BoundedAXWindowIdentitySnapshot?
     {
         var candidateID: CGWindowID = 0
-        guard AXWindowIDResolver.copyWindowID(window, into: &candidateID) == .success,
+        var ownerPID: pid_t = 0
+        guard AXUIElementGetPid(window, &ownerPID) == .success,
+              ownerPID == ownerProcessIdentifier,
+              AXWindowIDResolver.copyWindowID(window, into: &candidateID) == .success,
               candidateID == requestedID
         else {
             return nil
         }
-        let position = self.pointAttribute(kAXPositionAttribute, of: window) ?? .zero
-        let size = self.sizeAttribute(kAXSizeAttribute, of: window) ?? .zero
-        return BoundedAXWindowIdentitySnapshot(
-            windowID: Int(requestedID),
-            ownerProcessIdentifier: ownerProcessIdentifier,
-            ownerProcessStartIdentity: ownerProcessStartIdentity,
+        return Self.identitySnapshot(
+            receipt: BoundedAXWindowScanReceipt(
+                windowID: Int(requestedID),
+                ownerProcessIdentifier: ownerProcessIdentifier,
+                ownerProcessStartIdentity: ownerProcessStartIdentity),
             title: self.stringAttribute(kAXTitleAttribute, of: window) ?? "",
-            bounds: CGRect(origin: position, size: size),
+            bounds: Self.reportedWindowBounds(
+                position: self.pointAttribute(kAXPositionAttribute, of: window),
+                size: self.sizeAttribute(kAXSizeAttribute, of: window)),
             isMinimized: self.boolAttribute(kAXMinimizedAttribute, of: window) == true)
+    }
+
+    static func identitySnapshot(
+        receipt: BoundedAXWindowScanReceipt,
+        title: String,
+        bounds: CGRect?,
+        isMinimized: Bool) -> BoundedAXWindowIdentitySnapshot
+    {
+        BoundedAXWindowIdentitySnapshot(
+            windowID: receipt.windowID,
+            ownerProcessIdentifier: receipt.ownerProcessIdentifier,
+            ownerProcessStartIdentity: receipt.ownerProcessStartIdentity,
+            title: title,
+            bounds: bounds,
+            isMinimized: isMinimized)
+    }
+
+    /// A missing Accessibility position or size is not a window rectangle.
+    static func reportedWindowBounds(position: CGPoint?, size: CGSize?) -> CGRect? {
+        guard let position, let size else { return nil }
+        return CGRect(origin: position, size: size)
     }
 
     private static func remainingCallTimeout(until deadline: ContinuousClock.Instant) -> Float? {

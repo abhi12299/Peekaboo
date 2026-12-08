@@ -26,6 +26,15 @@ means the evidence is unknown or not applicable. Freshness does not mean complet
 retain their existing warnings and targeting restrictions. Text-selection range readback remains limited to the
 focused field; `--fresh` does not make unfocused ranges available.
 
+Exact-window target-change failures may include `error.desktop_observation_target_change_diagnostic` in JSON.
+Its value-free `classification` is `identity_unavailable`, `identity_mismatch`, `resolved_target_mismatch`,
+`capture_receipt_mismatch`, or `unknown`; `phase` is `target_resolution`, `before_operation`, `after_capture`,
+`after_operation`, or `unknown`. Only identity mismatches may include `changed_components`: a unique, ordered list
+of `window_id`, `owner_pid`, `owner_process_generation`, `bounds`, or `unknown`. An omitted list means the components
+were not determined. `passive_recovery` reports `attempted`, `attempt_count` (currently 0 or 1), and `final_status`
+(`not_attempted`, `exhausted`, or `unknown`). Older hosts omit the field. These diagnostics do not change validation,
+retry policy, error codes, or human-readable messages, and successful observations do not include them.
+
 Disk-backed snapshot readback preserves the dialog and truncation information recorded by detection.
 Replacing a raw screenshot clears this classification together with the old element map; storing another detection
 replaces those values. Older stored records without these fields keep their existing defaults.
@@ -67,6 +76,12 @@ position do not establish main state. Without that evidence, the existing `false
 established, not that the native window is definitively not main. Normalization preserves an already supplied value;
 target resolution does not propagate missing inventory/AX main-state evidence into capture. This adds no Accessibility
 polling or public metadata fields.
+
+Exact `--window-id` resolution checks `AXWindows` first. If the requested window is missing, it reads the same
+application's current `AXFocusedWindow` and `AXMainWindow`, accepting only a reference whose native window ID and
+owning PID match. This also lets window inventory recognize windows exposed only through those attributes, as
+can happen in Figma. Process-generation, bounds, and snapshot checks still apply; an unrelated focused window
+cannot substitute for the requested window.
 
 Every reusable snapshot is identified by a producer-generated reference with the exact form `ps1_` followed by 32
 lowercase ASCII hexadecimal digits, for example `ps1_0123456789abcdef0123456789abcdef`. The 32-digit suffix contains
@@ -279,3 +294,5 @@ their verified content. Changed or oversized artifacts fail closed. Independentl
 - Preferred orientations nudge horizontally tight elements toward vertical labels when scores tie.
 - Tests: `Apps/CLI/Tests/CoreCLITests/SmartLabelPlacerTests.swift` (run with `swift test --package-path Apps/CLI --filter SmartLabelPlacerTests`).
 - Manual validation: `peekaboo see --app Playground --annotate --path /tmp/see.png --json` then inspect the annotated PNG; if labels cover dense UI, capture the repro and adjust padding/scoring before committing.
+
+Chrome window observations accept the application-name suffix and the localized ` - Chrome - <profile>` decoration when comparing Accessibility and WindowServer titles. The document title must still match; process, window ID, geometry, and capture-receipt checks remain required.

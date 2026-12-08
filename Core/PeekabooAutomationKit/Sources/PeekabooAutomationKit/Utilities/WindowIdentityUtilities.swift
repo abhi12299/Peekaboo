@@ -125,14 +125,11 @@ public final class WindowIdentityService {
     {
         guard let pid = RunningApplicationProcessIdentity.resolve(app) else { return nil }
         let appElement = Element(AXUIElementCreateApplication(pid))
-        guard let windows = try? appElement.withMessagingTimeout(
+        let windows = (try? appElement.withMessagingTimeout(
             messagingTimeout,
-            operation: { $0.windows() })
-        else {
-            return nil
-        }
+            operation: { $0.windows() })) ?? []
         // `AXWindows` omits windows on a non-active Space; the supplement only returns the exact target.
-        let window = AXWindowInventorySupplement<Element>.exactWindow(
+        let supplemented = AXWindowInventorySupplement<Element>.exactWindow(
             Int(windowID),
             inventory: windows,
             inventoryWindowID: { window in
@@ -144,7 +141,7 @@ public final class WindowIdentityService {
             makeSupplement: {
                 let live = AXWindowInventorySupplement<AXUIElement>.live(
                     application: appElement.underlyingElement,
-                    processIdentifier: app.processIdentifier)
+                    processIdentifier: pid)
                 return AXWindowInventorySupplement<Element>(
                     mainWindow: { live.mainWindow().map(Element.init) },
                     focusedWindow: { live.focusedWindow().map(Element.init) },
@@ -154,7 +151,17 @@ public final class WindowIdentityService {
                     readEnvironment: live.readEnvironment,
                     scanLimit: live.scanLimit)
             })
-        return window.map { AXWindowHandle(app: AXApp(app), element: $0) }
+        if let supplemented {
+            return AXWindowHandle(app: AXApp(app), element: supplemented)
+        }
+        let lookup = AXWindowLookup(
+            application: appElement.underlyingElement,
+            processIdentifier: pid,
+            messagingTimeout: { messagingTimeout })
+        guard let window = lookup.findWindow(byID: windowID) else {
+            return nil
+        }
+        return AXWindowHandle(app: AXApp(app), element: Element(window))
     }
 
     func findWindow(byID windowID: CGWindowID) -> AXWindowHandle? {
@@ -162,8 +169,7 @@ public final class WindowIdentityService {
     }
 
     func focusedWindowID(for app: NSRunningApplication, timeout: TimeInterval) -> CGWindowID? {
-        guard timeout > 0 else { return nil }
-        guard let pid = RunningApplicationProcessIdentity.resolve(app) else { return nil }
+        guard timeout > 0, let pid = RunningApplicationProcessIdentity.resolve(app) else { return nil }
         let appElement = Element(AXUIElementCreateApplication(pid))
         guard let focusedWindow = try? appElement.withMessagingTimeout(
             Float(timeout),

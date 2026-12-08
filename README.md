@@ -51,9 +51,9 @@ peekaboo see --app Finder --json
 
 That is the core loop: observe the current screen, choose an element from the result, and act on it.
 
-## What's new in 4.9.7
+## What's new in 4.9.11
 
-Peekaboo 4.9.7 is a fix release. `window close` through the daemon now reports success when an app keeps its closed window alive, `see` works on Chrome windows whose titles carry the app name or are elided, `window close --foreground` handles apps that re-exec themselves, and `dock list` hides separators. In the Mac app, the chat keeps a streaming answer together when you queue a follow-up, failed tools show as failed, the saved Vision model is used even when its provider doesn't advertise vision, and the Inspector highlights the control you are actually pointing at on every display.
+Peekaboo 4.9.11 is a fix release. `window close --foreground` on a minimized window now closes it through the window's own close button after restoring it, instead of sending Cmd-W, which could reach a different or hidden window of the same app. `app switch --verify` confirms the exact process it activated, `peekaboo mcp` shuts down cleanly on SIGTERM and SIGINT, `capture --highlight-changes` boxes land on the right region of saved frames again, `dialog file` no longer mistakes an untouched existing file for a completed save, and `dialog file --path` waits for macOS 27's slower Go to Folder sheet. Browser automation moves to the audited Chrome DevTools MCP 1.15.0 with no new tools enabled, the app updater moves to Sparkle 2.10.1, and AXorcist, the Swift package locks, Node 26.14.0 and pnpm 11.29.0 are refreshed.
 
 ## Automate an app
 

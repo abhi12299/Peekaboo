@@ -276,6 +276,18 @@ extension WindowManagementService {
             })
     }
 
+    func reminimizePinnedWindowAfterCloseFailure(
+        _ expectedIdentity: WindowMutationIdentity,
+        onDispatchAccepted: () -> Void) async -> String?
+    {
+        await completePinnedMinimizedRecovery(
+            expectedIdentity: expectedIdentity,
+            perform: {
+                await BoundedBackgroundWindowAX.reminimizeAfterCloseFailure(expectedIdentity: expectedIdentity)
+            },
+            onDispatchAccepted: onDispatchAccepted)
+    }
+
     public func maximizeWindow(target: WindowTarget) async throws {
         let pinned = try await self.pinnedWindowMutation(for: target)
         try await self.maximizeWindow(target: pinned.target, expectedIdentity: pinned.identity)
@@ -1197,6 +1209,39 @@ func windowHasAttachedSheet<Element>(
     return children?.contains { role($0) == (kAXSheetRole as String) } == true
 }
 
+enum PinnedMinimizedRecoveryOutcome: Equatable, Sendable {
+    case alreadyMinimized
+    case reminimized
+    case failed(dispatched: Bool, reason: String)
+}
+
+@MainActor
+func completePinnedMinimizedRecovery(
+    expectedIdentity: WindowMutationIdentity,
+    perform: @MainActor () async -> PinnedMinimizedRecoveryOutcome,
+    onDispatchAccepted: () -> Void) async -> String?
+{
+    guard expectedIdentity.isMinimized == true,
+          expectedIdentity.capturedBounds != nil
+    else {
+        return "Window \(expectedIdentity.windowID) could not be re-minimized because its minimized receipt was " +
+            "incomplete."
+    }
+    switch await perform() {
+    case .alreadyMinimized:
+        return nil
+    case .reminimized:
+        onDispatchAccepted()
+        return nil
+    case let .failed(dispatched, reason):
+        if dispatched {
+            onDispatchAccepted()
+        }
+        return "Window \(expectedIdentity.windowID) could not be re-minimized after foreground close failure: " +
+            "\(reason)."
+    }
+}
+
 func exactWindowIDForStateMutation(
     target: WindowTarget,
     resolvedWindows: [ServiceWindowInfo]) throws -> Int
@@ -1397,6 +1442,112 @@ private enum BoundedBackgroundWindowAX {
         }
     }
 
+    static func reminimizeAfterCloseFailure(
+        expectedIdentity: WindowMutationIdentity) async -> PinnedMinimizedRecoveryOutcome
+    {
+        let isHostOwned = expectedIdentity.ownerProcessIdentifier == ProcessInfo.processInfo.processIdentifier
+        return await self.perform(expectedIdentity: expectedIdentity) {
+            guard expectedIdentity.isMinimized == true,
+                  let windowID = CGWindowID(exactly: expectedIdentity.windowID),
+                  SystemIdentityResolver.validateWindowMutationOwnerGeneration(expectedIdentity),
+                  self.windowServerAllowsExactMinimizedRestore(
+                      expectedIdentity: expectedIdentity,
+                      windowID: windowID),
+                  let rawWindow = self.exactWindow(
+                      windowID: windowID,
+                      ownerPID: expectedIdentity.ownerProcessIdentifier)
+            else {
+                return .failed(
+                    dispatched: false,
+                    reason: "exact window identity is no longer available")
+            }
+
+            let dispatch = AXChildWindowMessagingTimeout.perform(
+                on: rawWindow,
+                timeout: self.messagingTimeout)
+            { childWindow -> PinnedMinimizedRecoveryDispatch in
+                var candidateID: CGWindowID = 0
+                guard AXWindowIDResolver.copyWindowID(childWindow, into: &candidateID) == .success else {
+                    return .refused(reason: "exact window ID could not be read")
+                }
+                let disposition = exactMinimizedRecoveryCandidateDisposition(
+                    expectedIdentity: expectedIdentity,
+                    liveProcessStartIdentity: SystemIdentityResolver.processStartIdentity(
+                        expectedIdentity.ownerProcessIdentifier),
+                    candidateWindowID: candidateID,
+                    candidateBounds: self.bounds(of: childWindow),
+                    candidateIsMinimized: self.boolAttribute(
+                        kAXMinimizedAttribute as String,
+                        of: childWindow),
+                    candidateHasAttachedSheet: self.hasAttachedSheet(childWindow))
+                switch disposition {
+                case .alreadyMinimized:
+                    return .alreadyMinimized
+                case .invalid:
+                    return .refused(reason: "exact window identity or bounds changed")
+                case .awaitingSheetResponse:
+                    return .refused(reason: "the window shows a sheet awaiting a response, so it was left visible")
+                case .readyToMinimize:
+                    guard AXUIElementSetAttributeValue(
+                        childWindow,
+                        kAXMinimizedAttribute as CFString,
+                        kCFBooleanTrue) == .success
+                    else {
+                        return .refused(reason: "AX minimize write was rejected")
+                    }
+                    return .dispatched
+                }
+            }
+
+            switch dispatch {
+            case .alreadyMinimized:
+                return .alreadyMinimized
+            case let .refused(reason):
+                return .failed(dispatched: false, reason: reason)
+            case .dispatched:
+                let clock = ContinuousClock()
+                let deadline = clock.now.advanced(by: .milliseconds(500))
+                while true {
+                    let confirmed = AXChildWindowMessagingTimeout.perform(
+                        on: rawWindow,
+                        timeout: self.messagingTimeout)
+                    { childWindow -> Bool in
+                        var candidateID: CGWindowID = 0
+                        let currentWindowID: Int? = AXWindowIDResolver.copyWindowID(
+                            childWindow,
+                            into: &candidateID) == .success ? Int(candidateID) : nil
+                        let windowServerMatches = currentWindowID == nil &&
+                            SystemIdentityResolver.validateWindowMutationIdentity(expectedIdentity)
+                        guard pinnedWindowMinimizeIdentityMatches(
+                            expectedIdentity: expectedIdentity,
+                            currentProcessStartIdentity: SystemIdentityResolver.processStartIdentity(
+                                expectedIdentity.ownerProcessIdentifier),
+                            currentWindowID: currentWindowID,
+                            currentBounds: self.bounds(of: childWindow),
+                            windowServerIdentityMatches: windowServerMatches)
+                        else {
+                            return false
+                        }
+                        return self.boolAttribute(kAXMinimizedAttribute as String, of: childWindow) == true
+                    }
+                    if confirmed {
+                        return .reminimized
+                    }
+                    guard clock.now < deadline else {
+                        return .failed(
+                            dispatched: true,
+                            reason: "re-minimize dispatch did not confirm minimized state")
+                    }
+                    if isHostOwned {
+                        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+                    } else {
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+                }
+            }
+        }
+    }
+
     static func dispatchClose(
         expectedIdentity: WindowMutationIdentity,
         action: BoundedBackgroundWindowCloseAction) async -> Bool
@@ -1581,7 +1732,7 @@ private enum BoundedBackgroundWindowAX {
         }
 
         // `AXWindows` omits windows on a non-active Space; the supplement only returns the exact target.
-        return AXWindowInventorySupplement<AXUIElement>.exactWindow(
+        if let window = AXWindowInventorySupplement<AXUIElement>.exactWindow(
             Int(windowID),
             inventory: windows,
             inventoryWindowID: { window in
@@ -1594,6 +1745,17 @@ private enum BoundedBackgroundWindowAX {
             makeSupplement: {
                 .live(application: application, processIdentifier: ownerPID, deadline: admission?.deadline)
             })
+        {
+            return window
+        }
+        return AXWindowLookup(
+            application: application,
+            processIdentifier: ownerPID,
+            messagingTimeout: {
+                guard let admission else { return self.messagingTimeout }
+                guard let remaining = admission.remainingSeconds else { return nil }
+                return min(self.messagingTimeout, Float(remaining))
+            }).findWindow(byID: windowID)
     }
 
     private static func windowServerAllowsExactMinimizedRestore(
@@ -1642,6 +1804,18 @@ private enum BoundedBackgroundWindowAX {
             guard candidateID == windowID else { continue }
             matchingWindowBounds.append(observation.bounds)
             isComplete = isComplete && observation.bounds != nil
+        }
+        if matchingWindowBounds.isEmpty,
+           let window = AXWindowLookup(
+               application: application,
+               processIdentifier: ownerPID,
+               messagingTimeout: { self.messagingTimeout }).findWindow(byID: windowID)
+        {
+            let bounds = AXChildWindowMessagingTimeout.perform(on: window, timeout: self.messagingTimeout) {
+                self.bounds(of: $0)
+            }
+            matchingWindowBounds.append(bounds)
+            isComplete = isComplete && bounds != nil
         }
         return PinnedMinimizedWindowAXScan(
             matchingWindowBounds: matchingWindowBounds,
@@ -1716,6 +1890,28 @@ private enum BoundedBackgroundWindowAX {
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return (value as? NSNumber)?.boolValue
     }
+
+    /// Some apps omit `AXSheets`, so also accept a direct child with the sheet role.
+    private static func hasAttachedSheet(_ window: AXUIElement) -> Bool {
+        var sheetsValue: CFTypeRef?
+        if AXUIElementCopyAttributeValue(window, "AXSheets" as CFString, &sheetsValue) == .success,
+           let sheets = sheetsValue as? [AXUIElement],
+           !sheets.isEmpty
+        {
+            return true
+        }
+        var childrenValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXChildrenAttribute as CFString, &childrenValue) == .success,
+              let children = childrenValue as? [AXUIElement]
+        else {
+            return false
+        }
+        return children.contains { child in
+            var roleValue: CFTypeRef?
+            return AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &roleValue) == .success &&
+                (roleValue as? String) == (kAXSheetRole as String)
+        }
+    }
 }
 
 func exactMinimizedRestoreCandidateIsValid(
@@ -1735,6 +1931,44 @@ func exactMinimizedRestoreCandidateIsValid(
         return false
     }
     return true
+}
+
+enum PinnedMinimizedRecoveryDispatch: Equatable, Sendable {
+    case alreadyMinimized
+    case dispatched
+    case refused(reason: String)
+}
+
+enum PinnedMinimizedRecoveryCandidateDisposition: Equatable, Sendable {
+    case alreadyMinimized
+    case readyToMinimize
+    case awaitingSheetResponse
+    case invalid
+}
+
+func exactMinimizedRecoveryCandidateDisposition(
+    expectedIdentity: WindowMutationIdentity,
+    liveProcessStartIdentity: UInt64?,
+    candidateWindowID: CGWindowID?,
+    candidateBounds: CGRect?,
+    candidateIsMinimized: Bool?,
+    candidateHasAttachedSheet: Bool = false) -> PinnedMinimizedRecoveryCandidateDisposition
+{
+    guard expectedIdentity.isMinimized == true,
+          let expectedBounds = expectedIdentity.capturedBounds,
+          liveProcessStartIdentity == expectedIdentity.ownerProcessStartIdentity,
+          candidateWindowID.map(Int.init) == expectedIdentity.windowID,
+          candidateBounds == expectedBounds,
+          let candidateIsMinimized
+    else {
+        return .invalid
+    }
+    if candidateIsMinimized {
+        return .alreadyMinimized
+    }
+    // A dispatched close can raise a Save/Don't Save or similar sheet. Minimizing its parent would hide the
+    // app's pending question, so leave that window visible for the user to answer.
+    return candidateHasAttachedSheet ? .awaitingSheetResponse : .readyToMinimize
 }
 
 private enum BoundedBackgroundWindowCloseAction: Sendable {

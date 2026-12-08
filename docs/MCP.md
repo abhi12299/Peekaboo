@@ -34,8 +34,16 @@ Action-oriented UI tools include:
 - `click`, `scroll`, `type`, and `press` for the background-safe interaction surface.
 - `set_value` for direct accessibility value mutation on settable fields and controls.
 - `select_text` for literal text selection or caret placement without changing the text value.
-- `action` for invoking a named accessibility action such as `AXPress`, `AXShowMenu`, or `AXIncrement`.
+- `action` for invoking a named accessibility action such as `AXPress`, `AXShowMenu`, or `AXIncrement`, or a UIKit/Catalyst custom action by its title (for example "More Controls" in Apple's Home app); custom actions need a foreground-authorised server (`peekaboo mcp --allow-foreground`).
 - `batch` for running several of these input steps in one call (see [Batching input steps](#batching-input-steps)).
+
+In this build MCP `press` continues after a chord whose delivery was accepted but unverified, with or without
+`accept_dispatched` (see the unverified-delivery rule below); `accept_dispatched: true` also accepts other dispatched,
+unverified outcomes. Refused, partial, and indeterminate outcomes still stop the sequence.
+When present, `_meta.total_presses` counts accepted chords in the prefix, including repetitions. The field may be absent
+on errors. The count measures chord acceptance, so it cannot establish which effects the application applied or where
+it is safe to resume. Unverified dispatch remains retry-unsafe. Observe the target before deciding whether to continue
+or retry.
 
 Inventory is exposed on the nouns: use `app` with `action: "list"` for running applications and `window` with
 `action: "list"` plus `app` for window IDs, bounds, off-screen state, and combined-observation eligibility. Each

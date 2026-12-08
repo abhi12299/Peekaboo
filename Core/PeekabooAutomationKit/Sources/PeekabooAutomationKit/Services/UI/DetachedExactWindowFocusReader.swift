@@ -88,24 +88,20 @@ enum DetachedExactWindowFocusReader {
         defer { AXUIElementSetMessagingTimeout(focusedElement, 0) }
         var focusedProcessIdentifier: pid_t = 0
         guard AXUIElementGetPid(focusedElement, &focusedProcessIdentifier) == .success,
-              focusedProcessIdentifier == processIdentifier
-        else {
-            return nil
-        }
-
-        guard let metadata = self.readMetadata(
-            copyAttributes: { names in
-                self.readBeforeDeadline(
-                    deadline,
-                    applyTimeout: { AXUIElementSetMessagingTimeout(focusedElement, $0) == .success },
-                    read: {
-                        var values: CFArray?
-                        let error = AXUIElementCopyMultipleAttributeValues(
-                            focusedElement, names as CFArray, [], &values)
-                        return (error, values as? [Any])
-                    })
-            },
-            copyAttribute: { self.attributeRead($0, of: focusedElement, deadline: deadline) })
+              focusedProcessIdentifier == processIdentifier,
+              let metadata = self.readMetadata(
+                  copyAttributes: { names in
+                      self.readBeforeDeadline(
+                          deadline,
+                          applyTimeout: { AXUIElementSetMessagingTimeout(focusedElement, $0) == .success },
+                          read: {
+                              var values: CFArray?
+                              let error = AXUIElementCopyMultipleAttributeValues(
+                                  focusedElement, names as CFArray, [], &values)
+                              return (error, values as? [Any])
+                          })
+                  },
+                  copyAttribute: { self.attributeRead($0, of: focusedElement, deadline: deadline) })
         else { return nil }
         let snapshot = self.snapshot(
             element: focusedElement,
@@ -314,7 +310,9 @@ enum DetachedExactWindowFocusReader {
         phase: KeyboardFocusValidationPhase) -> Result<ExactWindowFocusSnapshot, FocusedElementReceiptError>
     {
         guard expected.processIdentifier > 0 else { return .failure(.missingProcessIdentifier) }
-        guard expected.windowID > 0 else { return .failure(.missingWindowIdentifier) }
+        guard expected.windowID > 0, let requestedID = CGWindowID(exactly: expected.windowID) else {
+            return .failure(.missingWindowIdentifier)
+        }
         guard !expected.frame.isEmpty else { return .failure(.missingElementFrame) }
 
         let application = AXUIElementCreateApplication(expected.processIdentifier)
@@ -332,7 +330,14 @@ enum DetachedExactWindowFocusReader {
                 processIdentifier: expected.processIdentifier,
                 // Callers abandon this read after 0.2 s; leave most of that for the receiver search.
                 deadline: ContinuousClock.now.advanced(by: .milliseconds(80)),
-                messagingTimeout: self.messagingTimeout))
+                messagingTimeout: self.messagingTimeout),
+            fallbackWindow: {
+                AXWindowLookup(
+                    application: application,
+                    processIdentifier: expected.processIdentifier,
+                    messagingTimeout: { self.messagingTimeout })
+                    .findWindow(byID: requestedID)
+            })
         {
         case let .success(value): window = value
         case let .failure(error): return .failure(error)
@@ -475,7 +480,8 @@ enum DetachedExactWindowFocusReader {
         expectedWindowID: Int,
         inventory: AXDescriptorReader.SingleAttributeRead?,
         copyWindowID: (AXUIElement, inout CGWindowID) -> AXError,
-        supplement: AXWindowInventorySupplement<AXUIElement>? = nil)
+        supplement: AXWindowInventorySupplement<AXUIElement>? = nil,
+        fallbackWindow: () -> AXUIElement? = { nil })
         -> Result<AXUIElement, FocusedElementReceiptError>
     {
         guard let inventory else { return .failure(.windowObservationFailed(stage: .inventory, errorCode: nil)) }
@@ -509,6 +515,9 @@ enum DetachedExactWindowFocusReader {
             return .success(window)
         }
         // An unreadable entry is not evidence that the requested window disappeared.
+        if firstUnreadable == nil, let window = fallbackWindow() {
+            return .success(window)
+        }
         return .failure(firstUnreadable ?? .windowNotFound)
     }
 
