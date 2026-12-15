@@ -11,11 +11,6 @@ enum TestStubError: Error {
     case unimplemented(StaticString)
 }
 
-@MainActor
-func stubUnimplemented(_ function: StaticString = #function) -> Never {
-    fatalError("Test stub method not implemented: \(function)")
-}
-
 // MARK: - Stub Services
 
 @MainActor
@@ -1094,7 +1089,7 @@ final class StubDialogService: DialogServiceProtocol {
             throw DialogError.noFileDialog
         }
         if let handleFileDialogDelay {
-            try await Task.sleep(nanoseconds: UInt64(handleFileDialogDelay * 1_000_000_000))
+            try await Task.sleep(for: .seconds(handleFileDialogDelay), clock: .suspending)
         }
         if let handleFileDialogError {
             throw handleFileDialogError

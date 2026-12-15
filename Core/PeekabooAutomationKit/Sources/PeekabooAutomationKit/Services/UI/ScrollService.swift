@@ -619,11 +619,15 @@ public final class ScrollService {
     private func performScroll(_ context: ScrollExecutionContext) async throws -> Int {
         let absoluteAmount = abs(context.amount)
         let (tickCount, tickSize) = self.tickConfiguration(amount: absoluteAmount, smooth: context.smooth)
+        let defaultDelay = context.smooth ? 10 : 0
+        let delay = Duration.milliseconds(context.delay > 0 ? context.delay : defaultDelay)
         self.logger.debug("Scrolling \(tickCount, privacy: .public) ticks of size \(tickSize, privacy: .public)")
 
         for tick in 0..<tickCount {
             try self.postScrollTick(context: context, tickSize: tickSize)
-            try await self.sleepBetweenTicks(context: context)
+            if tick < tickCount - 1 {
+                try await GestureService.pauseBetweenSteps(for: delay)
+            }
             if tick % 10 == 0 {
                 self.logger.debug("Scroll progress: \(tick)/\(tickCount)")
             }
@@ -636,14 +640,6 @@ public final class ScrollService {
             deltaX: Double(context.deltas.deltaX * tickSize),
             deltaY: Double(context.deltas.deltaY * tickSize),
             at: context.startingPoint)
-    }
-
-    private func sleepBetweenTicks(context: ScrollExecutionContext) async throws {
-        if context.delay > 0 {
-            try await Task.sleep(for: .milliseconds(context.delay))
-        } else if context.smooth {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
     }
 
     private func tickConfiguration(amount: Int, smooth: Bool) -> (count: Int, size: Int) {
@@ -671,7 +667,6 @@ public final class ScrollService {
 
     @MainActor
     private func findElementFrame(query: String, snapshotId: String?) async throws -> CGRect? {
-        // Search in snapshot first
         if let snapshotId {
             guard let detectionResult = try? await snapshotManager.getDetectionResult(snapshotId: snapshotId) else {
                 throw ActionInputError.staleElement
@@ -691,7 +686,6 @@ public final class ScrollService {
             return nil
         }
 
-        // Fall back to AX search
         if let element = findScrollableElement(matching: query) {
             return element.frame()
         }
@@ -712,13 +706,11 @@ public final class ScrollService {
 
     @MainActor
     private func searchScrollableElement(in element: Element, matching query: String) -> Element? {
-        // Check current element
         let title = element.title()?.lowercased() ?? ""
         let label = element.label()?.lowercased() ?? ""
         let roleDescription = element.roleDescription()?.lowercased() ?? ""
 
         if title.contains(query) || label.contains(query) || roleDescription.contains(query) {
-            // Check if scrollable
             let role = element.role()?.lowercased() ?? ""
             if role.contains("scroll") || role.contains("list") || role.contains("table") ||
                 role.contains("outline") || role.contains("text")
@@ -727,7 +719,6 @@ public final class ScrollService {
             }
         }
 
-        // Search children
         if let children = element.children() {
             for child in children {
                 if let found = searchScrollableElement(in: child, matching: query) {
@@ -745,8 +736,7 @@ public final class ScrollService {
 
     private func moveMouseToPoint(_ point: CGPoint) async throws {
         try self.syntheticInputDriver.move(to: point)
-        // Small delay after move
-        try await Task.sleep(nanoseconds: 50_000_000) // 50ms
+        try await Task.sleep(for: .milliseconds(50))
     }
 }
 
@@ -766,7 +756,3 @@ private struct ScrollExecutionContext {
     let smooth: Bool
     let delay: Int
 }
-
-// MARK: - Extensions
-
-// CustomStringConvertible conformance is now in PeekabooFoundation

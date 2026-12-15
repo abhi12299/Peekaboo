@@ -84,7 +84,7 @@ public final class HotkeyService {
             NSPasteboard.general.changeCount
         },
         holdSleeper: @escaping @MainActor @Sendable (UInt64) async throws -> Void = {
-            try await Task.sleep(nanoseconds: $0)
+            try await Task.sleep(for: .nanoseconds($0))
         },
         heldInterEventDelay: @escaping @MainActor @Sendable () -> Void = { usleep(1000) },
         backgroundWindowPreparer: @escaping @MainActor (
@@ -216,7 +216,7 @@ public final class HotkeyService {
             "Targeted hotkey requested: '\(keys)', hold: \(holdDuration)ms, pid: \(targetProcessIdentifier)")
 
         let parsedKeys = try Self.parsedKeys(keys)
-        let plannedChord = try? self.makeHotkeyPlan(parsedKeys)
+        let plannedChord = try? HotkeyPlan(keys: parsedKeys)
         if clipboardClaim != nil || prepareBackgroundWindow {
             guard automationTarget.exactWindow != nil, holdDuration > 0,
                   !prepareBackgroundWindow ||
@@ -426,7 +426,7 @@ public final class HotkeyService {
             targetValidator,
             emittedUnitCount: 0)
         try Self.validateTargetProcess(targetProcessIdentifier)
-        let plan = try plannedChord ?? self.makeHotkeyPlan(parsedKeys)
+        let plan = try plannedChord ?? HotkeyPlan(keys: parsedKeys)
         let emittedUnitCount = try await self.postHotkey(
             plan,
             holdNanoseconds: holdNanoseconds,
@@ -437,7 +437,7 @@ public final class HotkeyService {
 
         do {
             if holdDuration <= 0 {
-                try await Task.sleep(nanoseconds: 10_000_000)
+                try await Task.sleep(for: .milliseconds(10))
             }
             // The chord's effect can change focus; exact destination proof belongs before delivery.
             if automationTarget.exactWindow == nil {
@@ -460,7 +460,7 @@ public final class HotkeyService {
     }
 
     private func performSyntheticHotkey(keys: [String], holdDuration: Int) async throws {
-        let plan = try self.makeHotkeyPlan(keys)
+        let plan = try HotkeyPlan(keys: keys)
         let holdNanoseconds = try Self.holdNanoseconds(for: holdDuration)
         let source = CGEventSource(stateID: .hidSystemState)
         guard let events = ForegroundKeyboardEventPair(
@@ -567,7 +567,7 @@ public final class HotkeyService {
             emittedUnitCount += 1
 
             if holdNanoseconds > 0 {
-                try await Task.sleep(nanoseconds: holdNanoseconds)
+                try await Task.sleep(for: .nanoseconds(holdNanoseconds))
             }
 
             self.eventPoster(eventPlan.primaryKeyUpEvent, targetProcessIdentifier)
@@ -750,7 +750,7 @@ extension HotkeyService {
 
     func targetedHotkeyPlanForTesting(_ raw: [String]) throws
     -> (primaryKey: String, keyCode: CGKeyCode, flags: CGEventFlags) {
-        let plan = try self.makeHotkeyPlan(raw)
+        let plan = try HotkeyPlan(keys: raw)
         return (plan.primaryKey, plan.keyCode, plan.modifierFlags)
     }
 

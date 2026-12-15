@@ -14,13 +14,17 @@ const codeQLScheme = readFileSync(
 const cliPackage = readFileSync(new URL('../Apps/CLI/Package.swift', import.meta.url), 'utf8');
 
 function cliCacheSteps() {
+  const shared = macOSCI.indexOf('      - &clean-swiftpm-cache');
+  const sharedEnd = macOSCI.indexOf('\n\n', shared);
   const start = macOSCI.indexOf('      - name: Compute SwiftPM cache key (CLI)');
   const cache = macOSCI.indexOf('      - name: Cache SwiftPM (CLI)', start);
+  const clear = macOSCI.indexOf('      - *clean-swiftpm-cache', cache);
   const cleanup = macOSCI.indexOf('      - name: Clean SwiftPM trait state (CLI)', cache);
   const next = macOSCI.indexOf('      - name: Show Swift toolchain version', cleanup);
-  assert.ok(start > 0 && cache > start && cleanup > cache && next > cleanup);
-  return { key: macOSCI.slice(start, cache), cache: macOSCI.slice(cache, cleanup),
-    cleanup: macOSCI.slice(cleanup, next) };
+  assert.ok(shared > 0 && sharedEnd > shared && start > sharedEnd);
+  assert.ok(cache > start && clear > cache && cleanup > clear && next > cleanup);
+  return { key: macOSCI.slice(start, cache), cache: macOSCI.slice(cache, clear),
+    cleanup: macOSCI.slice(shared, sharedEnd) + macOSCI.slice(cleanup, next) };
 }
 
 test('CLI cache retains dependency state without restoring its discarded build tree', () => {
@@ -142,12 +146,6 @@ test('CodeQL workspace scheme covers every analyzed product exactly once', () =>
   assert.deepEqual(entries, [
     { id: 'peekaboo', name: 'peekaboo', product: 'peekaboo', container: 'CLI' },
     {
-      id: 'peekaboo-certification-controller',
-      name: 'peekaboo-certification-controller',
-      product: 'peekaboo-certification-controller',
-      container: 'CLI',
-    },
-    {
       id: '7814F1052E1BD4C8000995F8',
       name: 'Peekaboo',
       product: 'Peekaboo.app',
@@ -194,14 +192,12 @@ test('public executable products retain their exact internal entry targets and c
     .map((match) => ({ product: match[1], target: match[2] }));
   assert.deepEqual(products, [
     { product: 'peekaboo', target: 'PeekabooExec' },
-    { product: 'peekaboo-certification-controller', target: 'PeekabooCertificationController' },
   ]);
   assert.deepEqual(buildEntries().filter(({ container }) => container === 'CLI').map(({ id }) => id),
     products.map(({ product }) => product));
   const targets = cliExecutableTargets();
   assert.deepEqual(targets.map(({ name, path }) => ({ name, path })), [
     { name: 'PeekabooExec', path: 'Sources/PeekabooExec' },
-    { name: 'PeekabooCertificationController', path: 'Sources/PeekabooCertificationController' },
   ]);
   assert.match(targets[0].body, /dependencies: \[\s*"PeekabooCLI",?\s*\]/);
   for (const { body } of targets) {

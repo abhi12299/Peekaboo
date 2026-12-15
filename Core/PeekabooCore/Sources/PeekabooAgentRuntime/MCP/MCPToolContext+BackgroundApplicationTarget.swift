@@ -220,9 +220,16 @@ extension MCPToolContext {
 
     struct BackgroundTargetResolutionError: Error {
         let detail: String
+        let code: StandardErrorCode?
 
         init(_ detail: String) {
             self.detail = detail
+            self.code = nil
+        }
+
+        init(_ error: any Error) {
+            self.detail = error.localizedDescription
+            self.code = (error as? DesktopTargetPlanningError)?.desktopActionFailure.standardErrorCode
         }
     }
 
@@ -341,7 +348,7 @@ extension MCPToolContext {
                 selector: selector.selector,
                 requirement: .exactWindow(automaticSelection: automaticSelection))
         } catch {
-            throw BackgroundTargetResolutionError(error.localizedDescription)
+            throw BackgroundTargetResolutionError(error)
         }
         guard let windowPlan = authority.window else {
             throw BackgroundTargetResolutionError(
@@ -557,8 +564,7 @@ extension MCPToolContext {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw BackgroundTargetResolutionError(
-                error.localizedDescription)
+            throw BackgroundTargetResolutionError(error)
         }
     }
 

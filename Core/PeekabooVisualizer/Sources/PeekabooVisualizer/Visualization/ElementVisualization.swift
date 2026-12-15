@@ -1,58 +1,6 @@
-//
-import PeekabooFoundation
-
-//  ElementVisualization.swift
-//  PeekabooCore
-//
-//  Core types and protocols for unified element visualization
-//
-
 import CoreGraphics
 import Foundation
-
-// MARK: - Core Types
-
-/// Represents an element that can be visualized
-public struct VisualizableElement: Sendable {
-    /// Unique identifier for the element
-    public let id: String
-
-    /// Category of the element for styling
-    public let category: ElementCategory
-
-    /// Bounds of the element in screen coordinates
-    public let bounds: CGRect
-
-    /// Optional label or text content
-    public let label: String?
-
-    /// Whether the element is enabled/interactive
-    public let isEnabled: Bool
-
-    /// Whether the element is currently selected
-    public let isSelected: Bool
-
-    /// Additional metadata for custom visualization
-    public let metadata: [String: String]
-
-    public init(
-        id: String,
-        category: ElementCategory,
-        bounds: CGRect,
-        label: String? = nil,
-        isEnabled: Bool = true,
-        isSelected: Bool = false,
-        metadata: [String: String] = [:])
-    {
-        self.id = id
-        self.category = category
-        self.bounds = bounds
-        self.label = label
-        self.isEnabled = isEnabled
-        self.isSelected = isSelected
-        self.metadata = metadata
-    }
-}
+import PeekabooFoundation
 
 /// Categories of UI elements for consistent styling
 public enum ElementCategory: Sendable, Equatable, Hashable {
@@ -67,64 +15,6 @@ public enum ElementCategory: Sendable, Equatable, Hashable {
     case container
     case text
     case custom(String)
-
-    /// Initialize from AX role
-    public init(axRole: String) {
-        switch axRole {
-        case "AXButton", "AXPopUpButton":
-            self = .button
-        case "AXTextField", "AXTextArea", "AXSearchField":
-            self = .textInput
-        case "AXLink":
-            self = .link
-        case "AXCheckBox":
-            self = .checkbox
-        case "AXRadioButton":
-            self = .radioButton
-        case "AXSlider":
-            self = .slider
-        case "AXMenu", "AXMenuBar", "AXMenuItem":
-            self = .menu
-        case "AXImage":
-            self = .image
-        case "AXGroup", "AXScrollArea", "AXWindow":
-            self = .container
-        case "AXStaticText", "AXHeading":
-            self = .text
-        default:
-            self = .custom(axRole)
-        }
-    }
-
-    /// Initialize from ElementType
-    public init(elementType: ElementType) {
-        switch elementType {
-        case .button:
-            self = .button
-        case .textField:
-            self = .textInput
-        case .link:
-            self = .link
-        case .checkbox:
-            self = .checkbox
-        case .slider:
-            self = .slider
-        case .menu, .menuItem:
-            self = .menu
-        case .image:
-            self = .image
-        case .group:
-            self = .container
-        case .staticText:
-            self = .text
-        case .radioButton:
-            self = .radioButton
-        case .window, .dialog:
-            self = .container
-        case .other:
-            self = .text
-        }
-    }
 
     /// Get ID prefix for this category
     public var idPrefix: String {
@@ -268,21 +158,4 @@ public enum ElementVisualizationState: Sendable {
     case hovered
     case selected
     case disabled
-}
-
-// MARK: - Coordinate Spaces
-
-/// Coordinate space for element bounds
-public enum CoordinateSpace: Sendable {
-    /// Screen coordinates with origin at top-left
-    case screen
-
-    /// Window coordinates relative to window origin
-    case window(CGRect)
-
-    /// View coordinates relative to container
-    case view(CGSize)
-
-    /// Normalized coordinates (0.0 - 1.0)
-    case normalized
 }

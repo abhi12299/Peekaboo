@@ -1108,9 +1108,8 @@ extension MCPToolContext {
                 rejection: nil,
                 targetPlan: targetPlan)
         } catch let error as BackgroundTargetResolutionError {
-            let detail = if toolName == "app",
-                            arguments.getString("action")?.lowercased() == "launch"
-            {
+            let isLaunch = toolName == "app" && arguments.getString("action")?.lowercased() == "launch"
+            let detail = if isLaunch {
                 "background launch could not resolve the selected application before dispatch: \(error.detail)"
             } else {
                 error.detail
@@ -1119,7 +1118,8 @@ extension MCPToolContext {
                 arguments: arguments,
                 rejection: self.executionPolicy.unresolvedTargetRejection(
                     toolName: toolName,
-                    detail: detail),
+                    detail: detail,
+                    errorCode: isLaunch ? nil : error.code),
                 targetPlan: nil)
         } catch {
             return BackgroundTargetAuthorization(

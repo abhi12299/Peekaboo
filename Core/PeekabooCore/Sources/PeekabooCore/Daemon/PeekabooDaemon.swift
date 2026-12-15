@@ -177,14 +177,6 @@ public final class PeekabooDaemon: PeekabooConditionalDaemonControlProviding {
         self.scheduleIdleShutdownIfNeeded()
     }
 
-    public func runUntilStop() async {
-        do {
-            try await self.runUntilStopChecked()
-        } catch {
-            self.logger.error("Failed to run Peekaboo daemon: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
     public func runUntilStopChecked() async throws {
         try await self.startChecked()
         guard !self.isStopping else { return }
@@ -360,7 +352,7 @@ public final class PeekabooDaemon: PeekabooConditionalDaemonControlProviding {
         let generation = self.idleShutdownGeneration
         self.idleShutdownTask = Task { [weak self] in
             do {
-                try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                try await Task.sleep(for: .seconds(remaining))
             } catch {
                 return
             }

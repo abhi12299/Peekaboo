@@ -175,17 +175,26 @@ struct WindowCommandTests {
             self.makeStrictSelectionContext(titles: ["Draft"])
         }
 
-        let result = try await self.runWindowCommand(
-            ["window", "focus", "--app", "Fixture", "--verify", "--json"],
-            context: context,
-            allowedExitStatuses: [1]
+        let services = await MainActor.run {
+            context.windowService.actionOutcome = .confirmedChange(
+                delivery: .init(mechanism: .accessibilityAction, mode: .foreground),
+                unitCount: .one
+            )
+            return InputExecutionHostServices(host: .remote, base: context.services)
+        }
+        let result = try await InProcessCommandRunner.runWithOwnedRuntime(
+            ["window", "focus", "--app", "Fixture", "--verify", "--json", "--no-remote"],
+            services: services
         )
+        #expect(result.exitStatus == 1)
 
         let response = try JSONDecoder().decode(
             JSONResponse.self,
             from: Data((result.stdout + result.stderr).utf8)
         )
         #expect(!response.success)
+        #expect(response.error?.details?.contains("Window focus verification failed") == true)
+        #expect(response.error?.retry_safe == false)
         #expect(response.error?.mutation_dispatched == true)
         #expect(await MainActor.run { context.windowService.focusCalls.map(\.description) } == [
             "windowId(101)",
@@ -411,12 +420,13 @@ struct WindowCommandTests {
 
     @Test
     func `window list command`() async throws {
-        // Test that window list delegates to list windows command (via stubbed services)
         let appName = "Finder"
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
         let context = await MainActor.run {
             self.makeWindowContext(
                 appInfo: ServiceApplicationInfo(
                     processIdentifier: 1234,
+                    processStartIdentity: 7,
                     bundleIdentifier: "com.apple.finder",
                     name: appName
                 ),
@@ -425,14 +435,20 @@ struct WindowCommandTests {
                         ServiceWindowInfo(
                             windowID: 1,
                             title: "Finder Window",
-                            bounds: CGRect(x: 0, y: 0, width: 800, height: 600),
+                            bounds: bounds,
                             isMainWindow: true,
                             isKeyWindow: true,
                             isFrontmost: true,
                             subrole: "AXStandardWindow",
                             windowLevel: 0,
                             index: 0,
-                            observationCapability: .combinedEligible
+                            observationCapability: .combinedEligible,
+                            mutationIdentity: WindowMutationIdentity(
+                                windowID: 1,
+                                ownerProcessIdentifier: 1234,
+                                ownerProcessStartIdentity: 7,
+                                capturedBounds: bounds
+                            )
                         ),
                     ],
                 ]
@@ -463,7 +479,6 @@ struct WindowCommandTests {
 
     @Test
     func `window command without app`() async throws {
-        // Test that window commands require --app
         let commands = ["close", "minimize", "maximize", "focus"]
 
         for command in commands {
@@ -690,7 +705,6 @@ struct WindowCommandTests {
         ])
     }
 
-    /// Helper function to run peekaboo commands
     private func runPeekabooCommand(
         _ arguments: [String],
         allowedExitStatuses: Set<Int32> = [0, 64]
@@ -798,7 +812,6 @@ struct WindowCommandLocalIntegrationTests {
     func `window minimize text edit`() async throws {
         // This test requires TextEdit to be running and local permissions
 
-        // First, ensure TextEdit is running and has a window
         let launchResult = try await runPeekabooCommand(["image", "--app", "TextEdit", "--json"])
         let launchData = try JSONDecoder().decode(JSONResponse.self, from: Data(launchResult.utf8))
 
@@ -807,7 +820,6 @@ struct WindowCommandLocalIntegrationTests {
             return
         }
 
-        // Try to minimize TextEdit window
         let result = try await runPeekabooCommand(["window", "minimize", "--app", "TextEdit", "--json"])
         let data = try JSONDecoder().decode(JSONResponse.self, from: Data(result.utf8))
 
@@ -820,15 +832,13 @@ struct WindowCommandLocalIntegrationTests {
 
         #expect(data.success == true)
 
-        // Wait a bit for the animation
-        try await Task.sleep(nanoseconds: 1_000_000_000) // 1 second
+        try await Task.sleep(for: .seconds(1), clock: .suspending)
     }
 
     @Test
     func `window move text edit`() async throws {
         // This test requires TextEdit to be running and local permissions
 
-        // Try to move TextEdit window
         let result = try await runPeekabooCommand([
             "window", "move",
             "--app", "TextEdit",
@@ -861,7 +871,6 @@ struct WindowCommandLocalIntegrationTests {
     func `window focus text edit`() async throws {
         // This test requires TextEdit to be running
 
-        // Try to focus TextEdit window
         let result = try await runPeekabooCommand([
             "window", "focus",
             "--app", "TextEdit",
@@ -880,7 +889,6 @@ struct WindowCommandLocalIntegrationTests {
         #expect(data.success == true)
     }
 
-    /// Helper function for local tests
     private func runPeekabooCommand(
         _ arguments: [String],
         allowedExitStatuses: Set<Int32> = [0, 1, 64]

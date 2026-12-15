@@ -5,6 +5,22 @@ import XCTest
 
 @MainActor
 final class DesktopObservationMenubarTests: XCTestCase {
+    func testMenuBarScreenPrefersCenterThenFirstLargestOverlap() {
+        let left = ScreenInfo(
+            index: 1, name: "Left", frame: CGRect(x: -200, y: 0, width: 100, height: 100),
+            visibleFrame: CGRect(x: -200, y: 0, width: 100, height: 70), isPrimary: false, scaleFactor: 1, displayID: 2)
+        let screens = [left, Self.primaryScreen()]
+        let catalog = ObservationMenuBarWindowCatalog.self
+        let centered = CGRect(x: -190, y: 80, width: 20, height: 20)
+        let acrossGap = CGRect(x: -120, y: 20, width: 140, height: 20)
+        let outside = CGRect(x: -400, y: 20, width: 20, height: 20)
+        XCTAssertEqual(catalog.screenContaining(bounds: centered, screens: screens)?.index, 1)
+        XCTAssertEqual(catalog.screenContaining(bounds: acrossGap, screens: screens)?.index, 1)
+        XCTAssertNil(catalog.screenContaining(bounds: outside, screens: screens))
+        XCTAssertEqual(catalog.menuBarHeight(for: left), 30)
+        XCTAssertEqual(catalog.menuBarHeight(for: nil), 24)
+    }
+
     func testObservationCapturesResolvedMenuBarBoundsAsArea() async throws {
         let menuBarBounds = CGRect(x: 0, y: 1080, width: 1728, height: 37)
         let capture = MenuBarRecordingScreenCaptureService()
@@ -1095,7 +1111,8 @@ private final class MenuBarRecordingScreenCaptureService: ScreenCaptureServicePr
 }
 
 @MainActor
-private final class MenuBarRecordingAutomationService: UIAutomationObservationActionResultProviding {
+private final class MenuBarRecordingAutomationService: ObservationOnlyAutomation,
+UIAutomationObservationActionResultProviding {
     private let actionResult: UIAutomationActionResult<ElementDetectionResult>?
     private let actionError: (any Error)?
     private let detectionSuspension: MenuBarObservationSuspension?
@@ -1155,45 +1172,6 @@ private final class MenuBarRecordingAutomationService: UIAutomationObservationAc
             throw DesktopObservationError.unsupportedTarget("accessibility inspection")
         }
         return actionResult
-    }
-
-    func click(target _: ClickTarget, clickType _: ClickType, snapshotId _: String?) async throws {}
-    func type(
-        text _: String,
-        target _: String?,
-        clearExisting _: Bool,
-        typingDelay _: Int,
-        snapshotId _: String?) async throws {}
-    func typeActions(_: [TypeAction], cadence _: TypingCadence, snapshotId _: String?) async throws -> TypeResult {
-        TypeResult(totalCharacters: 0, keyPresses: 0)
-    }
-
-    func scroll(_: ScrollRequest) async throws {}
-    func hotkey(keys _: String, holdDuration _: Int) async throws {}
-    func swipe(
-        from _: CGPoint,
-        to _: CGPoint,
-        duration _: Int,
-        steps _: Int,
-        profile _: MouseMovementProfile) async throws {}
-    func hasAccessibilityPermission() async -> Bool {
-        true
-    }
-
-    func waitForElement(target _: ClickTarget, timeout _: TimeInterval, snapshotId _: String?) async throws
-        -> WaitForElementResult
-    {
-        WaitForElementResult(found: false, element: nil, waitTime: 0)
-    }
-
-    func drag(_: DragOperationRequest) async throws {}
-    func moveMouse(to _: CGPoint, duration _: Int, steps _: Int, profile _: MouseMovementProfile) async throws {}
-    func getFocusedElement() -> UIFocusInfo? {
-        nil
-    }
-
-    func findElement(matching _: UIElementSearchCriteria, in _: String?) async throws -> DetectedElement {
-        DetectedElement(id: "B1", type: .button, bounds: .zero)
     }
 }
 

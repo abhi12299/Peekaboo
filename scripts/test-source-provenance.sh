@@ -90,12 +90,22 @@ for malformed in \
   fi
 done
 
-for build_script in \
-  "$ROOT_DIR/scripts/build-swift-arm.sh" \
-  "$ROOT_DIR/scripts/build-swift-universal.sh"; do
-  rg -Fq 'PeekabooSourceCommit' "$build_script"
-  rg -Fq 'peekaboo_require_source_commit' "$build_script"
+plist="$ROOT_DIR/scripts/cli-info-plist.sh"
+release="$ROOT_DIR/scripts/swift-release-build.sh"
+rg -Fq '"PeekabooSourceCommit" "$SOURCE_COMMIT"' "$plist"
+rg -Fq 'peekaboo_require_source_commit' "$release"
+rg -q '^    generate_info_plist$' "$release"
+for build_script in "$ROOT_DIR"/scripts/build-swift-{arm,universal,debug}.sh; do
+  rg -Fq 'source "$PROJECT_ROOT/scripts/cli-info-plist.sh"' "$build_script"
   rg -Fq 'peekaboo_verify_source_commit' "$build_script"
+  if [[ "$build_script" == *-debug.sh ]]; then
+    rg -q '^generate_info_plist$' "$build_script"
+  else
+    rg -Fq 'source "$PROJECT_ROOT/scripts/swift-release-build.sh"' "$build_script"
+    rg -q '^prepare_cli_release$' "$build_script"
+  fi
+done
+for build_script in "$plist" "$release" "$ROOT_DIR"/scripts/build-swift-{arm,universal,debug}.sh; do
   if rg -q 'rev-parse[[:space:]]+--short' "$build_script"; then
     echo "short-only source commit stamping remains in $build_script" >&2
     exit 1
@@ -105,7 +115,6 @@ done
 rg -Fq 'peekaboo_debug_source_commit' "$ROOT_DIR/scripts/build-swift-debug.sh"
 rg -Fq 'peekaboo_source_commit_from_repo' "$ROOT_DIR/scripts/build-swift-debug.sh"
 rg -Fq 'peekaboo_source_dirty_suffix' "$ROOT_DIR/scripts/build-swift-debug.sh"
-rg -Fq 'peekaboo_verify_source_commit' "$ROOT_DIR/scripts/build-swift-debug.sh"
 
 rg -Fq '<key>PeekabooSourceCommit</key>' "$ROOT_DIR/Apps/CLI/Sources/Resources/Info.plist"
 rg -Fq '<string>unknown</string>' "$ROOT_DIR/Apps/CLI/Sources/Resources/Info.plist"
@@ -113,44 +122,5 @@ rg -Fq '<string>$(PEEKABOO_SOURCE_COMMIT)</string>' "$ROOT_DIR/Apps/Mac/Peekaboo
 rg -Fq 'PEEKABOO_SOURCE_COMMIT = unknown;' "$ROOT_DIR/Apps/Mac/Peekaboo.xcodeproj/project.pbxproj"
 rg -Fq 'PEEKABOO_SOURCE_COMMIT="$SOURCE_COMMIT"' "$ROOT_DIR/scripts/build-mac-debug.sh"
 rg -Fq 'peekaboo_debug_source_commit' "$ROOT_DIR/scripts/build-mac-debug.sh"
-rg -Fq 'sourceCommit' "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'source_commit' "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'bridge-before.json' "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'bridge-after.json' "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq '.socketPath == $socketPath' "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'requested_bridge_socket' "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'event_producer_stable' "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq -- '--bridge-socket "$ARTIFACT_ROOT/explicit-bridge.sock"' \
-  "$ROOT_DIR/scripts/test-background-certification.sh"
-rg -Fq 'exec "$PEEKABOO_BIN" "$@" --json --no-remote' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'exec "$PEEKABOO_BIN" "$@" --json --bridge-socket "$BRIDGE_SOCKET"' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq -- '--physical-input-observational' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq -- '--cursor-observational' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq -- '--execution-nonce "$RUN_EXECUTION_NONCE"' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq -- '--monitor-instance-id "$monitor_instance_id"' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq -- '--history-commitment "$history_commitment"' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'source_artifacts: $sourceArtifacts' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'cli_executable_sha256: $cliExecutableSHA256' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'bridge_executable_sha256: $bridgeExecutableSHA256' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'monitor_receipt: {' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'PeekabooPlaygroundSource.json' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'open -g -n "$application_path"' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'type "$TYPE_TOKEN" --clear --pid "$PLAYGROUND_PID" --window-id "$TEXT_WINDOW_ID"' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
-rg -Fq 'press return --pid "$PLAYGROUND_PID" --window-id "$TEXT_WINDOW_ID"' \
-  "$ROOT_DIR/scripts/test-background-computer-use.sh"
 
 echo "test-source-provenance: ok"

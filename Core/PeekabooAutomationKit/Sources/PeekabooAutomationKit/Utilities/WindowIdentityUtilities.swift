@@ -187,7 +187,6 @@ public final class WindowIdentityService {
     public func getWindowInfo(windowID: CGWindowID) -> WindowIdentityInfo? {
         guard let info = self.exactWindowServerInfo(windowID: windowID) else { return nil }
 
-        // Compute AX identifier lazily.
         let axIdentifier: String? = if let handle = self.findWindow(byID: windowID, messagingTimeout: 1) {
             try? handle.element.withMessagingTimeout(1) { window in
                 window.identifier()
@@ -312,7 +311,7 @@ public final class WindowIdentityService {
 
     nonisolated static func isRenderableWindow(_ window: [String: Any]) -> Bool {
         let layer = Self.intValue(window[kCGWindowLayer as String]) ?? 0
-        let alpha = Self.cgFloatValue(window[kCGWindowAlpha as String]) ?? 1.0
+        let alpha = WindowCGInfoLookup.cgFloatValue(window[kCGWindowAlpha as String]) ?? 1.0
         let bounds = Self.bounds(from: window)
         return layer == 0 && bounds.width >= 50 && bounds.height >= 50 && alpha > 0
     }
@@ -363,7 +362,7 @@ public final class WindowIdentityService {
             applicationName: application?.localizedName,
             bundleIdentifier: application?.bundleIdentifier,
             layer: Self.intValue(window[kCGWindowLayer as String]) ?? 0,
-            alpha: Self.cgFloatValue(window[kCGWindowAlpha as String]) ?? 1,
+            alpha: WindowCGInfoLookup.cgFloatValue(window[kCGWindowAlpha as String]) ?? 1,
             axIdentifier: nil)
     }
 
@@ -385,7 +384,7 @@ public final class WindowIdentityService {
             applicationName: window[kCGWindowOwnerName as String] as? String,
             bundleIdentifier: nil,
             layer: self.intValue(window[kCGWindowLayer as String]) ?? 0,
-            alpha: self.cgFloatValue(window[kCGWindowAlpha as String]) ?? 1,
+            alpha: WindowCGInfoLookup.cgFloatValue(window[kCGWindowAlpha as String]) ?? 1,
             axIdentifier: nil)
     }
 
@@ -395,10 +394,10 @@ public final class WindowIdentityService {
         }
 
         return CGRect(
-            x: Self.cgFloatValue(bounds["X"]) ?? 0,
-            y: Self.cgFloatValue(bounds["Y"]) ?? 0,
-            width: Self.cgFloatValue(bounds["Width"]) ?? 0,
-            height: Self.cgFloatValue(bounds["Height"]) ?? 0)
+            x: WindowCGInfoLookup.cgFloatValue(bounds["X"]) ?? 0,
+            y: WindowCGInfoLookup.cgFloatValue(bounds["Y"]) ?? 0,
+            width: WindowCGInfoLookup.cgFloatValue(bounds["Width"]) ?? 0,
+            height: WindowCGInfoLookup.cgFloatValue(bounds["Height"]) ?? 0)
     }
 
     private nonisolated static func intValue(_ value: Any?) -> Int? {
@@ -410,22 +409,6 @@ public final class WindowIdentityService {
         }
         if let number = value as? NSNumber {
             return number.intValue
-        }
-        return nil
-    }
-
-    private nonisolated static func cgFloatValue(_ value: Any?) -> CGFloat? {
-        if let cgFloat = value as? CGFloat {
-            return cgFloat
-        }
-        if let double = value as? Double {
-            return CGFloat(double)
-        }
-        if let int = value as? Int {
-            return CGFloat(int)
-        }
-        if let number = value as? NSNumber {
-            return CGFloat(truncating: number)
         }
         return nil
     }
