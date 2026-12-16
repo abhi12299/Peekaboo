@@ -173,6 +173,9 @@ Activity indicator:
 
 - While `peekaboo mcp` runs a tool that reads or drives the desktop (see, image, capture, click, type, press,
   paste, scroll, drag, ...), a small "Peekaboo is active · <app>" pill shows at the top centre of the main screen.
+  It is a piece of Liquid Glass (a dark HUD material before macOS 26) with a pair of eyes that blink and glance
+  about. It drops in on a spring, changes width smoothly when the label changes, and shrinks up and away when it
+  leaves; with Reduce Motion it only fades. The animations run only while it is on screen.
   It hides 1.5 s after the last action; each call refreshes itself while it runs, and a call whose end is lost
   expires after 120 s. It takes no focus, lets clicks through, adds no accessibility element, shows on every Space
   and over full-screen apps, and is drawn by the same hidden helper process as the phantom cursor. The helper and
@@ -187,8 +190,9 @@ Activity indicator:
   later) and refuse when a helper with an overlay on screen cannot be excluded. While an overlay is on screen,
   `auto` mode tries ScreenCaptureKit first. The system `screencapture` engine cannot exclude windows: when it
   runs (`PEEKABOO_CAPTURE_ENGINE=classic`, or as the fallback) with an overlay on screen, every helper hides
-  its overlays for at most 5 s, confirms, and shows them again after the image is taken; a helper that does not
-  confirm refuses the capture. Live region capture does not prefer the classic engine while an overlay shows.
+  its overlays for at most 5 s (at once, also a pill that is still leaving), confirms, and shows them again after
+  the image is taken. The capture waits up to 250 ms for the hidden overlays to leave the window list; a helper
+  that does not confirm, or an overlay that stays, refuses the capture. Live region capture does not prefer the classic engine while an overlay shows.
 - A helper that cannot start or does not answer is not waited for again for 60 s.
 - `PEEKABOO_ACTIVITY_INDICATOR=0`: turn the pill off.
 

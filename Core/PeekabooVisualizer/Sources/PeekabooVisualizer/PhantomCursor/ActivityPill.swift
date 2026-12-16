@@ -6,7 +6,8 @@ import QuartzCore
 @MainActor
 protocol ActivityPillSurface: AnyObject {
     func show(text: String)
-    func hide()
+    /// Animated: the pill leaves with its exit animation. Not animated: the window leaves the screen now.
+    func hide(animated: Bool)
 }
 
 /// Shows "Peekaboo is active" while any action runs and hides it `linger` seconds after the last one ends.
@@ -130,10 +131,9 @@ final class ActivityPillController {
         }
         self.showRetryWork?.cancel()
         self.showRetryWork = nil
-        if self.isShown {
-            self.isShown = false
-            self.surface.hide()
-        }
+        // Always, not only while shown: a pill still playing its exit animation is on screen too.
+        self.isShown = false
+        self.surface.hide(animated: false)
     }
 
     func release() {
@@ -159,7 +159,7 @@ final class ActivityPillController {
                 self.lingering = false
                 self.showRetryWork?.cancel()
                 self.isShown = false
-                self.surface.hide()
+                self.surface.hide(animated: true)
             }
         } else {
             self.present()
@@ -186,32 +186,93 @@ final class ActivityPillController {
 /// The pill on screen: a click-through, never-activating panel at the top centre of the menu-bar screen. It
 /// shares the overlay window title, so Peekaboo's captures exclude it, and it is shown on every Space and over
 /// full-screen apps.
+///
+/// It is a small piece of Liquid Glass (a tinted HUD material before macOS 26) with a pair of eyes that peek, blink
+/// and glance about while Peekaboo works. It drops in from the top with a springy, droplet-like stretch and a
+/// glint, morphs its width when the label changes, and shrinks up and away when it leaves. With Reduce Motion it
+/// only fades. Every animation runs in the render server and only while the pill is on screen; a hide that is not
+/// animated (a capture asks for it) takes the window off the screen at once.
 @MainActor
 final class ActivityPillPanelSurface: ActivityPillSurface {
     enum Metrics {
-        static let height: CGFloat = 26
-        static let padding: CGFloat = 14
+        static let height: CGFloat = 30
+        static let padding: CGFloat = 13
         static let topGap: CGFloat = 6
+        /// Clear room around the pill inside the panel for the spring's overshoot.
+        static let margin: CGFloat = 12
+        static let eyes = CGSize(width: 14, height: 9)
+        static let eye = CGSize(width: 4, height: 9)
+        static let eyeGap: CGFloat = 8
     }
 
     let panel = ActivityPillPanelSurface.makePanel()
-    private let pill = CALayer()
-    /// A layer, not a text field: it adds no accessibility element (the cursor's label is drawn the same way).
+    /// Scales and fades the pill as one piece.
+    private let container = NSView()
+    private let glass: NSView
+    private let content = NSView()
+    /// Layers, not views: they add no accessibility element (the cursor's label is drawn the same way).
     private let text = CATextLayer()
-    private let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+    private let eyes = CALayer()
+    private let leftEye = CALayer()
+    private let rightEye = CALayer()
+    private let glint = CAGradientLayer()
+    private let font: NSFont
+    /// The pill's width while it is up; nil while hidden or leaving.
+    private var shownWidth: CGFloat?
+    /// Bumped by every show and hide, so a finished exit or morph from before does not act on a newer state.
+    private var generation = 0
+
+    private var reduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     init() {
-        self.pill.backgroundColor = NSColor(srgbRed: 0.067, green: 0.075, blue: 0.094, alpha: 0.88).cgColor
-        self.pill.borderColor = PhantomCursorRenderer.Palette.accent.cgColor
-        self.pill.borderWidth = 1
-        self.pill.cornerRadius = Metrics.height / 2
-        self.pill.frame = CGRect(x: 0, y: 0, width: 10, height: Metrics.height)
+        let base = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        self.font = base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 12.5) } ?? base
+        self.glass = Self.makeGlass(cornerRadius: Metrics.height / 2)
+
+        self.container.wantsLayer = true
+        self.content.wantsLayer = true
+        if #available(macOS 26.0, *), let glass = self.glass as? NSGlassEffectView {
+            glass.contentView = self.content
+        } else {
+            self.content.autoresizingMask = [.width, .height]
+            self.glass.addSubview(self.content)
+        }
+        self.container.addSubview(self.glass)
+        self.panel.contentView?.addSubview(self.container)
+        for view in [self.container, self.glass, self.content] {
+            view.setAccessibilityElement(false)
+        }
+
+        if let layer = self.content.layer {
+            layer.cornerRadius = Metrics.height / 2
+            layer.masksToBounds = true
+            layer.borderWidth = 0.75
+            layer.borderColor = PhantomCursorRenderer.Palette.accent.withAlphaComponent(0.55).cgColor
+            layer.addSublayer(self.glint)
+            layer.addSublayer(self.eyes)
+            layer.addSublayer(self.text)
+        }
         self.text.font = self.font
         self.text.fontSize = self.font.pointSize
-        self.text.foregroundColor = NSColor.white.cgColor
-        self.text.alignmentMode = .center
-        self.pill.addSublayer(self.text)
-        self.panel.rootLayer?.addSublayer(self.pill)
+        self.text.foregroundColor = NSColor(white: 1, alpha: 0.96).cgColor
+        self.text.alignmentMode = .left
+        self.text.truncationMode = .end
+        for (eye, x) in [(self.leftEye, 0), (self.rightEye, Metrics.eyes.width - Metrics.eye.width)] {
+            eye.backgroundColor = NSColor.white.cgColor
+            eye.cornerRadius = Metrics.eye.width / 2
+            eye.frame = CGRect(origin: CGPoint(x: x, y: 0), size: Metrics.eye)
+            eye.shadowColor = PhantomCursorRenderer.Palette.accent.cgColor
+            eye.shadowOpacity = 0.9
+            eye.shadowRadius = 2.5
+            eye.shadowOffset = .zero
+            self.eyes.addSublayer(eye)
+        }
+        self.glint.colors = [0, 0.42, 0].map { NSColor(white: 1, alpha: $0).cgColor }
+        self.glint.startPoint = CGPoint(x: 0, y: 0.2)
+        self.glint.endPoint = CGPoint(x: 1, y: 0.8)
+        self.glint.opacity = 0
     }
 
     static func makePanel() -> PhantomCursorPanel {
@@ -222,31 +283,247 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         return panel
     }
 
-    func show(text: String) {
-        let textSize = (text as NSString).size(withAttributes: [.font: self.font])
-        let width = ceil(textSize.width) + Metrics.padding * 2
-        guard let screen = NSScreen.screens.first else { return }
-        self.text.contentsScale = screen.backingScaleFactor
-        let frame = NSRect(
-            x: screen.frame.midX - width / 2,
-            y: screen.visibleFrame.maxY - Metrics.height - Metrics.topGap,
-            width: width,
-            height: Metrics.height)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        self.text.string = text
-        self.pill.frame = CGRect(origin: .zero, size: frame.size)
-        self.text.frame = CGRect(
-            x: 0,
-            y: (Metrics.height - ceil(textSize.height)) / 2,
-            width: width,
-            height: ceil(textSize.height))
-        CATransaction.commit()
-        self.panel.setFrame(frame, display: false)
-        self.panel.orderFrontRegardless()
+    private static func makeGlass(cornerRadius: CGFloat) -> NSView {
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = cornerRadius
+            glass.style = .regular
+            // A dark tint keeps the white text readable over any background.
+            glass.tintColor = NSColor(white: 0.05, alpha: 0.45)
+            return glass
+        }
+        let effect = NSVisualEffectView()
+        effect.material = .hudWindow
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = cornerRadius
+        effect.layer?.masksToBounds = true
+        return effect
     }
 
-    func hide() {
-        self.panel.orderOut(nil)
+    func show(text: String) {
+        guard let screen = NSScreen.screens.first else { return }
+        let textWidth = ceil((text as NSString).size(withAttributes: [.font: self.font]).width)
+        let width = Metrics.padding * 2 + Metrics.eyes.width + Metrics.eyeGap + textWidth
+        let appearing = self.shownWidth == nil
+        let previous = self.shownWidth ?? width
+        self.generation += 1
+        self.shownWidth = width
+
+        let size = CGSize(width: max(width, previous) + Metrics.margin * 2, height: Metrics.height + Metrics.margin * 2)
+        let frame = NSRect(
+            x: screen.frame.midX - size.width / 2,
+            y: screen.visibleFrame.maxY - Metrics.height - Metrics.topGap - Metrics.margin,
+            width: size.width,
+            height: size.height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if appearing { self.stopAnimations() }
+        self.text.contentsScale = screen.backingScaleFactor
+        self.panel.setFrame(frame, display: false)
+        self.container.frame = NSRect(origin: .zero, size: size)
+        self.glass.frame = self.pillFrame(width: previous, in: size)
+        self.layoutContent(textWidth: textWidth)
+        if !appearing, self.text.string as? String != text, !self.reduceMotion {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.18
+            self.text.add(fade, forKey: "text")
+        }
+        self.text.string = text
+        CATransaction.commit()
+        self.panel.orderFrontRegardless()
+
+        if appearing {
+            self.playEntrance()
+            self.startIdle()
+        } else if width != previous {
+            self.morph(to: width, in: size)
+            self.peek()
+        }
+    }
+
+    func hide(animated: Bool) {
+        self.generation += 1
+        self.shownWidth = nil
+        guard animated, self.panel.isVisible else {
+            self.stopAnimations()
+            self.panel.orderOut(nil)
+            return
+        }
+        let token = self.generation
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == token else { return }
+                self.stopAnimations()
+                self.panel.orderOut(nil)
+            }
+        }
+        self.playExit()
+        CATransaction.commit()
+    }
+
+    // MARK: Layout
+
+    private func pillFrame(width: CGFloat, in size: CGSize) -> NSRect {
+        NSRect(x: (size.width - width) / 2, y: Metrics.margin, width: width, height: Metrics.height)
+    }
+
+    private func layoutContent(textWidth: CGFloat) {
+        let textHeight = ceil(self.font.ascender - self.font.descender)
+        self.eyes.frame = CGRect(
+            x: Metrics.padding,
+            y: (Metrics.height - Metrics.eyes.height) / 2,
+            width: Metrics.eyes.width,
+            height: Metrics.eyes.height)
+        self.text.frame = CGRect(
+            x: Metrics.padding + Metrics.eyes.width + Metrics.eyeGap,
+            y: (Metrics.height - textHeight) / 2,
+            width: textWidth,
+            height: textHeight)
+        self.glint.frame = CGRect(x: -70, y: 0, width: 70, height: Metrics.height)
+    }
+
+    /// The label changed width: the glass stretches or shrinks to it with a little overshoot.
+    private func morph(to width: CGFloat, in size: CGSize) {
+        let target = self.pillFrame(width: width, in: size)
+        guard !self.reduceMotion else {
+            self.glass.frame = target
+            return
+        }
+        let token = self.generation
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.42
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 1.45, 0.55, 1)
+            context.allowsImplicitAnimation = true
+            self.glass.animator().frame = target
+        } completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                // Once the glass has its new width, the panel drops the room it kept for the wider one.
+                guard let self, self.generation == token, let screen = NSScreen.screens.first else { return }
+                let size = CGSize(width: width + Metrics.margin * 2, height: Metrics.height + Metrics.margin * 2)
+                var frame = self.panel.frame
+                frame.origin.x = screen.frame.midX - size.width / 2
+                frame.size = size
+                self.panel.setFrame(frame, display: false)
+                self.container.frame = NSRect(origin: .zero, size: size)
+                self.glass.frame = self.pillFrame(width: width, in: size)
+            }
+        }
+    }
+
+    // MARK: Motion
+
+    /// Drops in from the top: it stretches out like a droplet on a spring, fades in and catches a glint.
+    private func playEntrance() {
+        guard let layer = self.container.layer else { return }
+        layer.add(Self.basic("opacity", from: 0, to: 1, duration: self.reduceMotion ? 0.2 : 0.16), forKey: "in.opacity")
+        guard !self.reduceMotion else { return }
+        let center = CGPoint(x: self.container.bounds.midX, y: self.container.bounds.midY)
+        // Scale keeps the pill's centre fixed: translation = centre × (1 − scale), on the same spring as the scale.
+        for (axis, from, damping, drop) in [("x", 0.42, 11.0, 0.0), ("y", 0.72, 14.0, 9.0)] {
+            let c = axis == "x" ? center.x : center.y
+            layer.add(Self.spring("transform.scale.\(axis)", from: from, damping: damping), forKey: "in.scale.\(axis)")
+            let shift = Self.spring("transform.translation.\(axis)", from: c * (1 - from) + drop, damping: damping)
+            shift.toValue = 0
+            layer.add(shift, forKey: "in.translation.\(axis)")
+        }
+        let sweep = CABasicAnimation(keyPath: "position.x")
+        sweep.fromValue = -35
+        sweep.toValue = (self.shownWidth ?? 120) + 35
+        sweep.beginTime = CACurrentMediaTime() + 0.12
+        sweep.duration = 0.85
+        sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        sweep.fillMode = .backwards
+        self.glint.add(sweep, forKey: "glint.move")
+        let shine = CAKeyframeAnimation(keyPath: "opacity")
+        shine.values = [0, 1, 1, 0]
+        shine.keyTimes = [0, 0.2, 0.7, 1]
+        shine.beginTime = sweep.beginTime
+        shine.duration = sweep.duration
+        self.glint.add(shine, forKey: "glint.opacity")
+    }
+
+    /// Shrinks up and away into the top of the screen, then the window leaves.
+    private func playExit() {
+        guard let layer = self.container.layer else { return }
+        let fade = Self.basic("opacity", from: 1, to: 0, duration: self.reduceMotion ? 0.2 : 0.26)
+        Self.hold(fade)
+        layer.add(fade, forKey: "out.opacity")
+        guard !self.reduceMotion else { return }
+        let center = CGPoint(x: self.container.bounds.midX, y: self.container.bounds.midY)
+        for (axis, to, rise) in [("x", 0.5, 0.0), ("y", 0.7, 8.0)] {
+            let c = axis == "x" ? center.x : center.y
+            for (key, from, value) in [("scale", 1.0, to), ("translation", 0.0, c * (1 - to) + rise)] {
+                let animation = Self.basic("transform.\(key).\(axis)", from: from, to: value, duration: 0.28)
+                animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.5, 0, 0.85, 0.3)
+                Self.hold(animation)
+                layer.add(animation, forKey: "out.\(key).\(axis)")
+            }
+        }
+    }
+
+    /// The eyes blink now and then and glance from side to side while the pill is up.
+    private func startIdle() {
+        guard !self.reduceMotion else { return }
+        for (eye, offset) in [(self.leftEye, 0.0), (self.rightEye, 0.04)] {
+            let blink = CAKeyframeAnimation(keyPath: "transform.scale.y")
+            blink.values = [1, 1, 0.1, 1, 1, 0.1, 1, 1]
+            blink.keyTimes = [0, 0.42, 0.45, 0.48, 0.86, 0.885, 0.91, 1]
+            blink.duration = 4.6
+            blink.timeOffset = offset
+            blink.repeatCount = .infinity
+            eye.add(blink, forKey: "blink")
+        }
+        let glance = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        glance.values = [0, 0, -1.8, -1.8, 1.8, 1.8, 0, 0]
+        glance.keyTimes = [0, 0.18, 0.24, 0.44, 0.52, 0.72, 0.78, 1]
+        glance.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: 7)
+        glance.duration = 7
+        glance.repeatCount = .infinity
+        self.eyes.add(glance, forKey: "glance")
+    }
+
+    /// A new label: the eyes pop wide for a moment, as if they spotted something.
+    private func peek() {
+        guard !self.reduceMotion else { return }
+        let pop = CAKeyframeAnimation(keyPath: "transform.scale")
+        pop.values = [1, 1.35, 0.92, 1]
+        pop.keyTimes = [0, 0.35, 0.7, 1]
+        pop.duration = 0.38
+        self.eyes.add(pop, forKey: "peek")
+    }
+
+    private func stopAnimations() {
+        for layer in [self.container.layer, self.eyes, self.leftEye, self.rightEye, self.glint, self.text] {
+            layer?.removeAllAnimations()
+        }
+    }
+
+    private static func basic(_ keyPath: String, from: Double, to: Double, duration: TimeInterval) -> CABasicAnimation {
+        let animation = CABasicAnimation(keyPath: keyPath)
+        animation.fromValue = from
+        animation.toValue = to
+        animation.duration = duration
+        return animation
+    }
+
+    private static func spring(_ keyPath: String, from: Double, damping: Double) -> CASpringAnimation {
+        let spring = CASpringAnimation(keyPath: keyPath)
+        spring.fromValue = from
+        spring.toValue = 1
+        spring.mass = 1
+        spring.stiffness = 240
+        spring.damping = damping
+        spring.duration = spring.settlingDuration
+        return spring
+    }
+
+    /// Keeps an exit animation's last frame until the window is ordered out.
+    private static func hold(_ animation: CAAnimation) {
+        animation.fillMode = .forwards
+        animation.isRemovedOnCompletion = false
     }
 }

@@ -128,12 +128,32 @@ extension ActivityPillTests {
 
         pill.begin(id: "a", label: nil)
         pill.suppress(for: 5)
-        #expect(surface.events.last == "hide")
+        #expect(surface.events.last == "hide now")
         pill.begin(id: "b", label: "Notes")
-        #expect(surface.events.last == "hide")
+        #expect(surface.events.last == "hide now")
 
         pill.release()
         #expect(surface.events.last == "show Peekaboo is active · Notes")
+    }
+
+    /// The pill animates out after its linger; that exit keeps the window on screen for a moment, so a capture
+    /// that cannot exclude windows removes it at once, also while it is still leaving.
+    @Test
+    func `a suppression removes a leaving pill at once`() {
+        let surface = FakePillSurface()
+        let clock = ManualPillClock()
+        let pill = ActivityPillController(surface: surface, schedule: clock.schedule) { show in
+            show()
+            return true
+        }
+
+        pill.begin(id: "a", label: nil)
+        pill.end(id: "a")
+        clock.fire(delay: ActivityPillController.linger)
+        #expect(surface.events.last == "hide")
+
+        pill.suppress(for: 5)
+        #expect(surface.events.last == "hide now")
     }
 
     /// The pill shows for its linger after the last action. If it was waiting for a capture, or suppressed by
@@ -219,17 +239,25 @@ extension ActivityPillTests {
         renderer.handle(PhantomCursorRequest(kind: .activityBegin, activityID: "a")) { _ in }
         renderer.handle(PhantomCursorRequest(kind: .hide)) { _ in }
 
-        #expect(!surface.events.contains("hide"))
+        #expect(!surface.events.contains { $0.hasPrefix("hide") })
         #expect(renderer.isPillActive)
     }
 
-    /// The pill's text is drawn in a layer, so the helper exposes no accessibility element under the menu bar
-    /// that an accessibility hit test could return in place of the app below.
+    /// The pill's text and eyes are drawn in layers and its views are not accessibility elements, so the helper
+    /// exposes no accessibility element under the menu bar that an accessibility hit test could return in place of
+    /// the app below.
     @Test
     func `the pill exposes no accessibility element`() {
         let surface = ActivityPillPanelSurface()
+        var views = surface.panel.contentView.map { [$0] } ?? []
+        var seen = 0
 
-        #expect(surface.panel.contentView?.subviews.isEmpty == true)
+        while let view = views.popLast() {
+            seen += 1
+            #expect(!view.isAccessibilityElement())
+            views.append(contentsOf: view.subviews)
+        }
+        #expect(seen > 1)
         #expect((surface.panel.contentView?.accessibilityChildren() ?? []).isEmpty)
         #expect(!surface.panel.isVisible)
     }
@@ -287,7 +315,7 @@ extension ActivityPillTests {
 final class FakePillSurface: ActivityPillSurface {
     var events: [String] = []
     func show(text: String) { self.events.append("show \(text)") }
-    func hide() { self.events.append("hide") }
+    func hide(animated: Bool) { self.events.append(animated ? "hide" : "hide now") }
 }
 
 @MainActor
