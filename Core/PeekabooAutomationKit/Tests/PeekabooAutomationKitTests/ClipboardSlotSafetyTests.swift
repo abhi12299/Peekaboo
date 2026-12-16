@@ -244,6 +244,30 @@ extension ClipboardSlotSafetyTests {
     }
 }
 
+extension ClipboardSlotSafetyTests {
+    /// Another process saved to the slot after our write; rolling back would erase its newer backup.
+    @Test
+    func `a failed save does not roll back over a newer save`() throws {
+        try withOwnedClipboardBoards { board, slot in
+            let service = ClipboardService(pasteboard: board)
+            _ = try service.set(ClipboardPayloadBuilder.textRequest(text: "previous"))
+            try service.save(slot: "proof")
+            _ = try service.set(ClipboardPayloadBuilder.textRequest(text: "ours"))
+            service.slotReadbackMatches = { _, _ in
+                slot.clearContents()
+                slot.setString("newer from another process", forType: .string)
+                return false
+            }
+
+            #expect(throws: ClipboardServiceError.self) {
+                try service.save(slot: "proof")
+            }
+
+            #expect(slot.string(forType: .string) == "newer from another process")
+        }
+    }
+}
+
 func withOwnedClipboardBoards(
     slotName: String = "proof",
     _ operation: (NSPasteboard, NSPasteboard) throws -> Void) throws

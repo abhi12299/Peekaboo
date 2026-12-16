@@ -622,19 +622,22 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
             throw ClipboardServiceError.sizeExceeded(current: totalSize, limit: self.sizeLimit)
         }
         let objects = try Self.pasteboardItems(from: items)
-        let slotPasteboard = NSPasteboard(name: self.slotPasteboardName(for: trimmedSlot))
-        let previous = self.capture(from: slotPasteboard).items
-        slotPasteboard.clearContents()
-        let written = slotPasteboard.writeObjects(objects)
-        let saved = written ? self.capture(from: slotPasteboard).items : []
-        guard written, self.slotReadbackMatches(saved, items) else {
-            // Put the previous backup back, so a failed save never costs the user the slot they had.
+        let slotName = self.slotPasteboardName(for: trimmedSlot)
+        let slotPasteboard = NSPasteboard(name: slotName)
+        let saved = try ClipboardSlotLock.withLock(slotName.rawValue) {
+            let previous = self.capture(from: slotPasteboard).items
             slotPasteboard.clearContents()
-            if let previousObjects = try? Self.pasteboardItems(from: previous), !previousObjects.isEmpty {
-                _ = slotPasteboard.writeObjects(previousObjects)
+            let written = slotPasteboard.writeObjects(objects)
+            let ownGeneration = slotPasteboard.changeCount
+            let saved = written ? self.capture(from: slotPasteboard).items : []
+            guard written, self.slotReadbackMatches(saved, items) else {
+                throw self.rollBack(
+                    slotPasteboard,
+                    to: previous,
+                    ifStillAt: ownGeneration,
+                    slot: trimmedSlot)
             }
-            throw ClipboardServiceError.writeFailed(
-                "Slot \(trimmedSlot) did not read back what was saved; its previous contents were kept")
+            return saved
         }
         var types: [String] = []
         for representation in saved.flatMap(\.self) where !types.contains(representation.utiIdentifier) {
@@ -646,6 +649,29 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
             types: types,
             byteCount: saved.flatMap(\.self).reduce(0) { $0 + $1.data.count },
             unreadableTypes: capture.unreadableTypes)
+    }
+
+    /// Puts the previous backup back after a failed save, so it never costs the user the slot they had. Only
+    /// while the slot still holds this save's write: a newer save from another process is left alone.
+    private func rollBack(
+        _ slotPasteboard: NSPasteboard,
+        to previous: [[ClipboardRepresentation]],
+        ifStillAt ownGeneration: Int,
+        slot: String) -> ClipboardServiceError
+    {
+        guard slotPasteboard.changeCount == ownGeneration else {
+            return .writeFailed("Slot \(slot) did not read back what was saved, and another save replaced it since.")
+        }
+        slotPasteboard.clearContents()
+        var restored = previous.isEmpty
+        if !previous.isEmpty, let objects = try? Self.pasteboardItems(from: previous),
+           slotPasteboard.writeObjects(objects)
+        {
+            restored = Self.containsAllItems(self.capture(from: slotPasteboard).items, previous)
+        }
+        return .writeFailed(restored
+            ? "Slot \(slot) did not read back what was saved; its previous contents were kept."
+            : "Slot \(slot) did not read back what was saved, and its previous contents could not be put back.")
     }
 
     /// Every saved representation reads back with the same data. AppKit may add companion types (plain text
@@ -727,10 +753,15 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
         self.afterRestoreWrite?()
         if clearAfter {
             // Clear only when the clipboard now holds the slot's contents and nobody saved to the slot since it
-            // was read; otherwise keep the backup.
-            if slotPasteboard.changeCount == slotGeneration, self.matches(items: restoredItems) {
+            // was read; otherwise keep the backup. The generation is checked last, under the slot lock that
+            // save also takes, so a save during the clipboard read-back is never erased.
+            let confirmed = self.matches(items: restoredItems)
+            let cleared = confirmed && ClipboardSlotLock.withLock(slotPasteboard.name.rawValue) {
+                guard slotPasteboard.changeCount == slotGeneration else { return false }
                 slotPasteboard.clearContents()
-            } else {
+                return true
+            }
+            guard cleared else {
                 throw ClipboardServiceError.writeFailed(
                     "The clipboard was restored but could not be confirmed, so slot \(trimmedSlot) was kept.")
             }
@@ -869,5 +900,19 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
         guard trimmed.count > max else { return trimmed }
         let head = trimmed.prefix(max)
         return "\(head)…"
+    }
+}
+
+/// Serializes changes to one clipboard slot across Peekaboo processes (several MCP servers can share a slot).
+enum ClipboardSlotLock {
+    static func withLock<T>(_ slotName: String, _ body: () throws -> T) rethrows -> T {
+        let safe = slotName.map { $0.isLetter || $0.isNumber || $0 == "." ? $0 : "_" }
+        let path = NSTemporaryDirectory() + "peekaboo-clipboard-slot-" + String(safe.suffix(120)) + ".lock"
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return try body() }
+        defer { close(fd) }
+        flock(fd, LOCK_EX)
+        defer { flock(fd, LOCK_UN) }
+        return try body()
     }
 }
