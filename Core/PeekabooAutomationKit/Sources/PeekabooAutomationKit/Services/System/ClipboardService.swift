@@ -918,7 +918,7 @@ enum ClipboardSlotLock {
     static func withLock<T>(_ slotName: String, path: String? = nil, _ body: () throws -> T) throws -> T {
         let fd = open(path ?? self.lockPath(for: slotName), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else {
-            throw ClipboardServiceError.writeFailed("Could not lock clipboard slot storage; nothing was changed.")
+            throw ClipboardServiceError.writeFailed("Could not lock clipboard slot storage; the slot was not changed.")
         }
         defer { close(fd) }
         var locked = flock(fd, LOCK_EX)
@@ -926,7 +926,7 @@ enum ClipboardSlotLock {
             locked = flock(fd, LOCK_EX)
         }
         guard locked == 0 else {
-            throw ClipboardServiceError.writeFailed("Could not lock clipboard slot storage; nothing was changed.")
+            throw ClipboardServiceError.writeFailed("Could not lock clipboard slot storage; the slot was not changed.")
         }
         defer { flock(fd, LOCK_UN) }
         return try body()
