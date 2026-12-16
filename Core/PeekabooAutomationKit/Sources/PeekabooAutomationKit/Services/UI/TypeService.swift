@@ -681,6 +681,8 @@ public final class TypeService {
                         for character in text {
                             let chunkPause = pacing.pauseBeforeCharacter(afterTyped: pacedCharacterCount)
                             if chunkPause > 0 {
+                                // Never hold Shift or Option through a long pause on this shared Mac.
+                                try await modifierKeySession?.finish()
                                 try await self.keystrokeSleeper(chunkPause)
                             }
                             try await self.validateDelivery(
@@ -700,6 +702,11 @@ public final class TypeService {
                                 deliverySummary.record(dispatch)
                                 keyPresses += dispatch.keyPressCount
                                 emittedUnitCount += dispatch.dispatchedUnitCount
+                            } catch let interrupted as ModifierKeyCharacterInterrupted {
+                                throw Self.characterInterruptedError(
+                                    interrupted,
+                                    emittedUnitCount: emittedUnitCount + 1,
+                                    delivery: keyboardDelivery)
                             } catch let cancellation as CancellationError {
                                 throw cancellation
                             } catch let error as InputDeliveryIndeterminateError {
@@ -717,7 +724,8 @@ public final class TypeService {
                                 cadence: cadence,
                                 fixedDelaySeconds: fixedDelay,
                                 minimumDelayMilliseconds: pacing.minimumKeyDelayMilliseconds,
-                                humanContext: &humanContext)
+                                humanContext: &humanContext,
+                                beforeLongPause: { try await modifierKeySession?.finish() })
                         }
                         try await modifierKeySession?.finish()
                     } catch {
@@ -994,6 +1002,22 @@ extension TypeService {
                     from: error,
                     emittedUnitCount: priorEmittedUnitCount > 0 ? priorEmittedUnitCount : nil)
             }
+        } else if let session = self.modifierKeyTypingSession() {
+            // Real Cmd key events, so remote desktops select all instead of typing "a".
+            do {
+                try await session.chord("a", flags: .maskCommand, holdNanoseconds: 100_000_000)
+            } catch let interrupted as ModifierKeyCharacterInterrupted {
+                throw Self.characterInterruptedError(
+                    interrupted,
+                    emittedUnitCount: priorEmittedUnitCount + 1,
+                    delivery: fallbackDelivery)
+            } catch let cancellation as CancellationError {
+                throw cancellation
+            } catch {
+                throw Self.indeterminateDeliveryError(
+                    from: error,
+                    emittedUnitCount: priorEmittedUnitCount > 0 ? priorEmittedUnitCount : nil)
+            }
         } else {
             do {
                 try self.syntheticInputDriver.hotkey(keys: ["cmd", "a"], holdDuration: 0.1)
@@ -1096,18 +1120,27 @@ extension TypeService {
                 post: { poster.postForegroundKeyboardEvent($0) },
                 sleep: { try await Task.sleep(for: .nanoseconds($0)) },
                 stepDelayNanoseconds: ModifierKeyDeliveryMode.stepDelayNanoseconds(
+                    bundleIdentifier: frontmostBundleIdentifier),
+                keyHoldNanoseconds: ModifierKeyDeliveryMode.keyHoldNanoseconds(
                     bundleIdentifier: frontmostBundleIdentifier)),
             resolveStroke: KeyboardLayoutStrokeResolver.currentLayoutStroke)
     }
 
     private func typeTextWithDelay(_ text: String, delay: TimeInterval) async throws {
         let modifierKeySession = self.modifierKeyTypingSession()
+        let delivery = DesktopActionOutcome.Delivery(mechanism: .globalEvents, mode: .foreground)
+        var typed = 0
         do {
             for char in text {
-                _ = try await self.typeCharacter(
-                    char,
-                    keyboardDelivery: .init(mechanism: .globalEvents, mode: .foreground),
-                    modifierKeySession: modifierKeySession)
+                do {
+                    _ = try await self.typeCharacter(
+                        char,
+                        keyboardDelivery: delivery,
+                        modifierKeySession: modifierKeySession)
+                } catch let interrupted as ModifierKeyCharacterInterrupted {
+                    throw Self.characterInterruptedError(interrupted, emittedUnitCount: typed + 1, delivery: delivery)
+                }
+                typed += 1
 
                 if delay > 0 {
                     try await Task.sleep(for: .seconds(delay))
@@ -1149,6 +1182,18 @@ extension TypeService {
             try self.syntheticInputDriver.type(String(char), delayPerCharacter: 0)
             return .dispatched(delivery: keyboardDelivery, keyPressCount: 1)
         }
+    }
+
+    private static func characterInterruptedError(
+        _ interrupted: ModifierKeyCharacterInterrupted,
+        emittedUnitCount: Int,
+        delivery: DesktopActionOutcome.Delivery) -> InputDeliveryIndeterminateError
+    {
+        InputDeliveryIndeterminateError(
+            operation: .type,
+            emittedUnitCount: emittedUnitCount,
+            causeDescription: "Typing stopped after a key was sent: \(interrupted.underlying)",
+            delivery: delivery)
     }
 
     private static func indeterminateDeliveryError(

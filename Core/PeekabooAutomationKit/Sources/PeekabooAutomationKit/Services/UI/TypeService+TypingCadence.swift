@@ -7,7 +7,8 @@ extension TypeService {
         cadence: TypingCadence,
         fixedDelaySeconds: TimeInterval,
         minimumDelayMilliseconds: Int = 0,
-        humanContext: inout HumanTypingContext?) async throws
+        humanContext: inout HumanTypingContext?,
+        beforeLongPause: (() async throws -> Void)? = nil) async throws
     {
         let delaySeconds: TimeInterval
         switch cadence {
@@ -27,8 +28,14 @@ extension TypeService {
             : UInt64(cadenceNanoseconds.rounded())
         let delayNanoseconds = max(clampedCadence, UInt64(max(0, minimumDelayMilliseconds)) * 1_000_000)
         guard delayNanoseconds > 0 else { return }
+        if delayNanoseconds > Self.longPauseNanoseconds {
+            try await beforeLongPause?()
+        }
         try await self.keystrokeSleeper(delayNanoseconds)
     }
+
+    /// Held modifiers are released before a pause longer than this.
+    static let longPauseNanoseconds: UInt64 = 100_000_000
 
     func fixedDelaySeconds(for cadence: TypingCadence) -> TimeInterval {
         if case let .fixed(milliseconds) = cadence {

@@ -9,7 +9,7 @@ enum KeyboardLayoutStrokeResolver {
     @MainActor
     static func currentLayoutStroke(for character: Character) -> (keyCode: CGKeyCode, flags: CGEventFlags)? {
         switch character {
-        case "\n", "\r": return (CGKeyCode(kVK_Return), [])
+        case "\n", "\r", "\r\n": return (CGKeyCode(kVK_Return), [])
         case "\t": return (CGKeyCode(kVK_Tab), [])
         default: break
         }
@@ -40,17 +40,25 @@ enum KeyboardLayoutStrokeResolver {
             return nil
         }
         let modifierOptions: [CGEventFlags] = [[], .maskShift, .maskAlternate, [.maskShift, .maskAlternate]]
-        for flags in modifierOptions {
-            for keyCode in CGKeyCode(0)...CGKeyCode(127) {
-                guard let translation = translate(keyCode, flags),
-                      translation.deadKeyState == 0,
-                      translation.text == expected
-                else { continue }
-                return (keyCode, flags)
+        // Main key block first, with any modifier, then the rest (keypad, function keys). A remote side reads
+        // keypad keys as numpad scancodes, which some apps treat differently from the typed character.
+        for keyCodes in [Self.mainBlockKeyCodes, Self.otherKeyCodes] {
+            for flags in modifierOptions {
+                for keyCode in keyCodes {
+                    guard let translation = translate(keyCode, flags),
+                          translation.deadKeyState == 0,
+                          translation.text == expected
+                    else { continue }
+                    return (keyCode, flags)
+                }
             }
         }
         return nil
     }
+
+    /// kVK_ANSI_A (0x00) through kVK_ANSI_Grave (0x32), which includes the ISO section key (0x0A).
+    static let mainBlockKeyCodes = Array(CGKeyCode(0)...CGKeyCode(0x32))
+    static let otherKeyCodes = Array(CGKeyCode(0x33)...CGKeyCode(127))
 
     private static func translate(
         keyCode: CGKeyCode,

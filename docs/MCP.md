@@ -152,6 +152,17 @@ Common environment variables:
 - `PEEKABOO_OLLAMA_BASE_URL` / `OLLAMA_BASE_URL`: native Ollama server base. The Peekaboo-specific variable wins,
   then the Ollama variable, config, and finally `http://localhost:11434`; do not append `/v1`.
 
+Keyboard input and remote desktops:
+
+- Foreground typing and shortcuts send Shift, Control, Option and Command as real modifier key events around
+  each key, in every app. Remote-desktop clients (Microsoft Windows App, Screen Sharing, Citrix, Horizon, VNC
+  Viewer) read modifiers only from those events.
+- `PEEKABOO_MODIFIER_KEY_MODE=flags`: turn that off and put modifiers on the key event only, as before.
+- `PEEKABOO_MODIFIER_KEY_STEP_DELAY_MS`: pause between modifier steps, 0 to 1000. Default 5 ms, or 15 ms in a
+  remote-desktop window. Larger values are ignored.
+- `PEEKABOO_REMOTE_CANVAS_BUNDLE_IDS`: comma-separated bundle IDs to treat as remote-desktop clients, in addition
+  to the built-in list.
+
 ## Verify client setup
 
 Run the server manually first:

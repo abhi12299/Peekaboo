@@ -108,6 +108,100 @@ struct TypeServiceModifierKeyTypingTests {
     }
 }
 
+extension TypeServiceModifierKeyTypingTests {
+    /// The character's key-down was posted before the cancel, and its key-up follows in cleanup: the character
+    /// was typed, so the caller must not see a plain cancellation it could retry.
+    @Test
+    func `a cancel inside the first character reports one dispatched unit`() async {
+        let fixture = ModifierKeyTypingFixture(stepDelayNanoseconds: 5_000_000, sleepError: CancellationError())
+        defer { fixture.cleanup() }
+
+        let error = await #expect(throws: InputDeliveryIndeterminateError.self) {
+            _ = try await fixture.service.typeActions([.text("a")], cadence: .fixed(milliseconds: 0), snapshotId: nil)
+        }
+        #expect(error?.emittedUnitCount == 1)
+        #expect(fixture.events.map(\.type) == [.keyDown, .keyUp])
+    }
+}
+
+extension TypeServiceModifierKeyTypingTests {
+    static let shiftedAB: [Event] = [
+        Event(type: .flagsChanged, keyCode: 0x38, flags: .maskShift),
+        Event(type: .keyDown, keyCode: 0x00, flags: .maskShift),
+        Event(type: .keyUp, keyCode: 0x00, flags: .maskShift),
+        Event(type: .flagsChanged, keyCode: 0x38, flags: []),
+        Event(type: .flagsChanged, keyCode: 0x38, flags: .maskShift),
+        Event(type: .keyDown, keyCode: 0x0B, flags: .maskShift),
+        Event(type: .keyUp, keyCode: 0x0B, flags: .maskShift),
+        Event(type: .flagsChanged, keyCode: 0x38, flags: []),
+    ]
+
+    /// The Mac is shared: Shift held across a long pause would shift the user's own keys and clicks.
+    @Test
+    func `shift is released before a slow keystroke delay`() async throws {
+        let fixture = ModifierKeyTypingFixture()
+        defer { fixture.cleanup() }
+
+        _ = try await fixture.service.typeActions([.text("AB")], cadence: .fixed(milliseconds: 150), snapshotId: nil)
+
+        #expect(fixture.events == Self.shiftedAB)
+    }
+
+    @Test
+    func `shift is released before a chunk pause`() async throws {
+        let fixture = ModifierKeyTypingFixture()
+        defer { fixture.cleanup() }
+        let pacing = TypingPacing.Request(chunkSize: 1, chunkPauseMilliseconds: 150, minimumKeyDelayMilliseconds: 0)
+
+        _ = try await TypingPacing.$requested.withValue(pacing) {
+            try await fixture.service.typeActions([.text("AB")], cadence: .fixed(milliseconds: 0), snapshotId: nil)
+        }
+
+        #expect(fixture.events == Self.shiftedAB)
+    }
+
+    /// Step delay next to every modifier event, including after the final release, so the next key action is
+    /// separated from it; a plain key is held for the short key hold only.
+    @Test
+    func `pauses sit next to modifier events and plain keys use the short hold`() async throws {
+        let fixture = ModifierKeyTypingFixture(stepDelayNanoseconds: 5_000_000, keyHoldNanoseconds: 1_000_000)
+        defer { fixture.cleanup() }
+
+        _ = try await fixture.service.typeActions([.text("Ab")], cadence: .fixed(milliseconds: 0), snapshotId: nil)
+
+        // Shift down | A down-up | (shift up next) | shift up | b down-up.
+        #expect(fixture.sleeps == [5_000_000, 1_000_000, 5_000_000, 5_000_000, 1_000_000])
+    }
+
+    @Test
+    func `plain local typing pauses only for the key hold`() async throws {
+        let fixture = ModifierKeyTypingFixture(stepDelayNanoseconds: 5_000_000, keyHoldNanoseconds: 1_000_000)
+        defer { fixture.cleanup() }
+
+        _ = try await fixture.service.typeActions([.text("ab")], cadence: .fixed(milliseconds: 0), snapshotId: nil)
+
+        #expect(fixture.sleeps == [1_000_000, 1_000_000])
+    }
+}
+
+extension TypeServiceModifierKeyTypingTests {
+    /// Clearing a field over RDP must send Cmd as a real key too, or the remote side gets a plain "a".
+    @Test
+    func `clearing a field sends select all with a real command key`() async throws {
+        let fixture = ModifierKeyTypingFixture()
+        defer { fixture.cleanup() }
+
+        _ = try await fixture.service.typeActions([.clear], cadence: .fixed(milliseconds: 0), snapshotId: nil)
+
+        #expect(fixture.events == [
+            Event(type: .flagsChanged, keyCode: 0x37, flags: .maskCommand),
+            Event(type: .keyDown, keyCode: 0x00, flags: .maskCommand),
+            Event(type: .keyUp, keyCode: 0x00, flags: .maskCommand),
+            Event(type: .flagsChanged, keyCode: 0x37, flags: []),
+        ])
+    }
+}
+
 /// Test layout: lowercase letters and `;` unshifted, uppercase letters and `:` with Shift, `@` with Option.
 @MainActor
 func modifierKeyTestStroke(_ character: Character) -> (keyCode: CGKeyCode, flags: CGEventFlags)? {
@@ -140,7 +234,7 @@ final class ModifierKeyTypingFixture {
     private let coordinationRoot = FileManager.default.temporaryDirectory
         .appendingPathComponent("modifier-key-typing-\(UUID().uuidString)", isDirectory: true)
 
-    init(stepDelayNanoseconds: UInt64 = 0, sleepError: (any Error)? = nil) {
+    init(stepDelayNanoseconds: UInt64 = 0, keyHoldNanoseconds: UInt64? = nil, sleepError: (any Error)? = nil) {
         self.service = TypeService(
             inputPolicy: UIInputPolicy(defaultStrategy: .synthOnly),
             syntheticInputDriver: self.synthetic,
@@ -155,13 +249,14 @@ final class ModifierKeyTypingFixture {
                             self.events.append(PostedEvent(
                                 type: event.type,
                                 keyCode: event.getIntegerValueField(.keyboardEventKeycode),
-                                flags: event.flags))
+                                flags: event.flags.deviceIndependent))
                         },
                         sleep: { nanoseconds in
                             self.sleeps.append(nanoseconds)
                             if let sleepError { throw sleepError }
                         },
-                        stepDelayNanoseconds: stepDelayNanoseconds),
+                        stepDelayNanoseconds: stepDelayNanoseconds,
+                        keyHoldNanoseconds: keyHoldNanoseconds ?? stepDelayNanoseconds),
                     resolveStroke: modifierKeyTestStroke)
             })
     }
@@ -227,7 +322,7 @@ final class PostingModifierKeyTypingSyntheticDriver: SyntheticInputDriving, Fore
         self.events.append(.init(
             type: event.type,
             keyCode: event.getIntegerValueField(.keyboardEventKeycode),
-            flags: event.flags))
+            flags: event.flags.deviceIndependent))
     }
 
     func type(_ text: String, delayPerCharacter: TimeInterval) throws {

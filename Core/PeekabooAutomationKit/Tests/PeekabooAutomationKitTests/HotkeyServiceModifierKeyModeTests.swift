@@ -138,7 +138,7 @@ final class ModifierKeyHotkeyFixture {
             self.events.append(PostedEvent(
                 type: event.type,
                 keyCode: event.getIntegerValueField(.keyboardEventKeycode),
-                flags: event.flags))
+                flags: event.flags.deviceIndependent))
         }
         let holdSleeper: @MainActor @Sendable (UInt64) async throws -> Void = { nanoseconds in
             self.sleeps.append(nanoseconds)

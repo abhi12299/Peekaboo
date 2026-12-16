@@ -58,6 +58,12 @@ struct ModifierKeySequenceInterrupted: Error {
     let underlying: any Error
 }
 
+/// Thrown when a typing run stops after the character's own key-down was posted. Its key-up was posted during
+/// cleanup, so the character was typed: callers report it as dispatched, not as a plain cancellation.
+struct ModifierKeyCharacterInterrupted: Error {
+    let underlying: any Error
+}
+
 /// Posts a modifier-key sequence with a pause between steps.
 ///
 /// All events are created before the first one is posted. If a pause fails or the task is cancelled,
@@ -69,7 +75,23 @@ struct ModifierKeyStrokePoster {
     let post: @MainActor (CGEvent) -> Void
     let sleep: @MainActor (UInt64) async throws -> Void
     let stepDelayNanoseconds: UInt64
+    /// How long a plain key is held between its down and up. Defaults to the step delay.
+    var keyHoldNanoseconds: UInt64?
     var makeEvent: EventFactory = Self.makeEvent
+
+    init(
+        post: @escaping @MainActor (CGEvent) -> Void,
+        sleep: @escaping @MainActor (UInt64) async throws -> Void,
+        stepDelayNanoseconds: UInt64,
+        keyHoldNanoseconds: UInt64? = nil,
+        makeEvent: @escaping EventFactory = Self.makeEvent)
+    {
+        self.post = post
+        self.sleep = sleep
+        self.stepDelayNanoseconds = stepDelayNanoseconds
+        self.keyHoldNanoseconds = keyHoldNanoseconds
+        self.makeEvent = makeEvent
+    }
 
     /// - Parameter pauses: pause after the stroke at that index, in place of the step delay.
     /// - Returns: the number of events posted.
@@ -101,8 +123,9 @@ struct ModifierKeyStrokePoster {
             }
         } catch {
             // Release what is down, newest first, using the planned key-up for each key.
+            let postedBeforeError = posted
             for keyCode in held.reversed() {
-                if let release = zip(strokes, events).dropFirst(posted)
+                if let release = zip(strokes, events).dropFirst(postedBeforeError)
                     .first(where: { !$0.0.keyDown && $0.0.keyCode == keyCode })
                 {
                     self.post(release.1)
@@ -135,9 +158,28 @@ struct ModifierKeyStrokePoster {
         let source = CGEventSource(stateID: .hidSystemState)
         guard let event = CGEvent(keyboardEventSource: source, virtualKey: stroke.keyCode, keyDown: stroke.keyDown)
         else { return nil }
-        event.flags = stroke.flags
+        event.flags = Self.hardwareFlags(stroke.flags)
         return event
     }
+
+    /// Adds what a hardware keyboard sets next to the device-independent modifier flags: the left-side device
+    /// bit of each held modifier (only left keys are pressed) and the non-coalesced bit.
+    static func hardwareFlags(_ flags: CGEventFlags) -> CGEventFlags {
+        var raw = flags.rawValue | Self.nonCoalescedBit
+        for (flag, deviceBit) in Self.leftDeviceBits where flags.contains(flag) {
+            raw |= deviceBit
+        }
+        return CGEventFlags(rawValue: raw)
+    }
+
+    /// IOKit NX_NONCOALSESCEDMASK and the NX_DEVICEL*KEYMASK bits.
+    static let nonCoalescedBit: UInt64 = 0x100
+    static let leftDeviceBits: [(CGEventFlags, UInt64)] = [
+        (.maskControl, 0x1),
+        (.maskShift, 0x2),
+        (.maskCommand, 0x8),
+        (.maskAlternate, 0x20),
+    ]
 }
 
 extension ModifierKeyDeliveryMode {
@@ -151,6 +193,20 @@ extension ModifierKeyDeliveryMode {
         environment: [String: String] = ProcessInfo.processInfo.environment) -> ModifierKeyDeliveryMode
     {
         environment[self.environmentKey]?.lowercased() == "flags" ? .flags : .keys
+    }
+
+    static let localKeyHoldNanoseconds: UInt64 = 1_000_000
+
+    /// How long a plain key is held while typing: at most 1 ms locally, as before keys mode; a remote canvas
+    /// keeps its step delay because it batches input.
+    static func keyHoldNanoseconds(
+        bundleIdentifier: String?,
+        environment: [String: String] = ProcessInfo.processInfo.environment) -> UInt64
+    {
+        let step = self.stepDelayNanoseconds(bundleIdentifier: bundleIdentifier, environment: environment)
+        return RemoteCanvasApplications.contains(bundleIdentifier: bundleIdentifier, environment: environment)
+            ? step
+            : min(self.localKeyHoldNanoseconds, step)
     }
 
     /// Pause between the steps of a modifier-key sequence: short for local apps, longer for remote canvases,
@@ -203,13 +259,31 @@ final class ModifierKeyTypingSession {
         }
         strokes.append(ModifierKeyStroke(keyCode: stroke.keyCode, keyDown: true, flags: flags))
         strokes.append(ModifierKeyStroke(keyCode: stroke.keyCode, keyDown: false, flags: flags))
-        try await self.post(strokes)
+        // Step delay between modifier events and their neighbours; a plain key is held for the key hold only.
+        let pauses = [strokes.count - 2: self.poster.keyHoldNanoseconds ?? self.poster.stepDelayNanoseconds]
+        try await self.post(strokes, pauses: pauses)
         return true
     }
 
-    /// Releases every held modifier.
+    /// Presses a shortcut such as Cmd+A with real modifier keys, holding the key for `holdNanoseconds`.
+    /// `character` is resolved on the current layout, so the shortcut follows the key's label.
+    func chord(_ character: Character, flags: CGEventFlags, holdNanoseconds: UInt64) async throws {
+        try await self.finish()
+        let keyCode = self.resolveStroke(character)?.keyCode ?? 0x00
+        let strokes = ModifierKeySequence.chord(keyCode: keyCode, flags: flags)
+        let keyDownIndex = strokes.firstIndex { !Self.isModifier($0) && $0.keyDown } ?? 0
+        try await self.post(strokes, pauses: [keyDownIndex: holdNanoseconds])
+        try await self.pause(self.poster.stepDelayNanoseconds)
+        self.lastEventWasModifier = nil
+    }
+
+    /// Releases every held modifier, then pauses one step so the next key action is separate from the release.
     func finish() async throws {
-        try await self.post(self.releaseStrokes())
+        let releases = self.releaseStrokes()
+        guard !releases.isEmpty else { return }
+        try await self.post(releases)
+        try await self.pause(self.poster.stepDelayNanoseconds)
+        self.lastEventWasModifier = nil
     }
 
     /// Releases every held modifier at once, without pauses.
@@ -230,19 +304,49 @@ final class ModifierKeyTypingSession {
         }
     }
 
-    private func post(_ strokes: [ModifierKeyStroke]) async throws {
-        guard !strokes.isEmpty else { return }
+    /// nil before the first event and after `finish()`; otherwise whether the last event was a modifier key.
+    private var lastEventWasModifier: Bool?
+
+    private func pause(_ nanoseconds: UInt64) async throws {
+        guard nanoseconds > 0 else { return }
         do {
-            try await self.poster.post(strokes, didPost: self.record)
+            try await self.poster.sleep(nanoseconds)
+        } catch {
+            self.releaseNow()
+            throw error
+        }
+    }
+
+    private func post(_ strokes: [ModifierKeyStroke], pauses: [Int: UInt64] = [:]) async throws {
+        guard let first = strokes.first, let last = strokes.last else { return }
+        if let lastEventWasModifier, lastEventWasModifier || Self.isModifier(first) {
+            try await self.pause(self.poster.stepDelayNanoseconds)
+        }
+        self.postedCharacterKeyDown = false
+        defer { self.lastEventWasModifier = Self.isModifier(last) }
+        do {
+            try await self.poster.post(strokes, pauses: pauses, didPost: self.record)
         } catch let interrupted as ModifierKeySequenceInterrupted {
             self.releaseNow()
+            if self.postedCharacterKeyDown {
+                throw ModifierKeyCharacterInterrupted(underlying: interrupted.underlying)
+            }
             throw interrupted.underlying
         }
     }
 
+    private var postedCharacterKeyDown = false
+
+    private static func isModifier(_ stroke: ModifierKeyStroke) -> Bool {
+        ModifierKeySequence.modifierKeys.contains { $0.keyCode == stroke.keyCode }
+    }
+
     private func record(_ stroke: ModifierKeyStroke) {
         guard let modifier = ModifierKeySequence.modifierKeys.first(where: { $0.keyCode == stroke.keyCode })
-        else { return }
+        else {
+            if stroke.keyDown { self.postedCharacterKeyDown = true }
+            return
+        }
         if stroke.keyDown {
             self.held.append(modifier)
         } else {
