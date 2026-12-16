@@ -390,15 +390,20 @@ public final class ScreenCaptureKitOwnerLease: Sendable {
 
     /// Makes exactly one nonblocking `flock` attempt. A live contender is reported immediately.
     public func claim() throws -> ClaimResult {
-        try self.validateNoUncoordinatedOwners()
-        if let receipt = try Self.currentProcessHeldReceipt(path: self.lockPath) {
-            return .alreadyOwnedByCurrentProcess(receipt)
-        }
-        if let receipt = try Self.currentOwnerReceiptIfHeld(
-            lockURL: URL(fileURLWithPath: self.lockPath),
-            processStartIdentity: self.processStartIdentity)
+        let currentProcessReceipt = try Self.currentProcessHeldReceipt(path: self.lockPath)
+        // A live foreign owner refuses this process whatever the census finds. Refuse it before the census:
+        // the scan guards only a process about to enter ScreenCaptureKit, and it costs about 200 ms per
+        // capture in every MCP server that is not the owner.
+        if currentProcessReceipt == nil,
+           let receipt = try Self.currentOwnerReceiptIfHeld(
+               lockURL: URL(fileURLWithPath: self.lockPath),
+               processStartIdentity: self.processStartIdentity)
         {
             throw LeaseError.ownedByAnotherProcess(path: self.lockPath, receipt: receipt)
+        }
+        try self.validateNoUncoordinatedOwners()
+        if let receipt = currentProcessReceipt {
+            return .alreadyOwnedByCurrentProcess(receipt)
         }
         try self.registerProcessCapability()
 

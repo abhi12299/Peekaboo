@@ -547,6 +547,40 @@ struct ScreenCaptureKitOwnerLeaseTests {
     }
 
     @Test
+    func `Live foreign owner refuses the contender without a process census`() async throws {
+        let fixture = try LeaseFixture(name: "foreign-owner-no-census")
+        defer { fixture.removeLockPath() }
+        let child = try ScreenCaptureKitOwnerSubprocess(lockURL: fixture.lockURL)
+        defer { child.stop() }
+        let childGeneration = try await self.processStartIdentity(for: child.process.processIdentifier)
+        let childReceipt = ScreenCaptureKitOwnerLease.OwnerReceipt(identity: .init(
+            processIdentifier: child.process.processIdentifier,
+            processStartIdentity: childGeneration,
+            codeSignatureHash: "child-signature"))
+        try child.install(receipt: childReceipt)
+        let scanCount = OwnerLeaseScanCounter()
+        let contender = ScreenCaptureKitOwnerLease(
+            lockURL: fixture.lockURL,
+            ownerIdentity: .init(
+                processIdentifier: getpid(),
+                processStartIdentity: fixture.processStartIdentity,
+                buildIdentity: "contender-build"),
+            processStartIdentity: SystemIdentityResolver.processStartIdentity,
+            uncoordinatedProcesses: {
+                scanCount.increment()
+                return []
+            })
+
+        #expect(throws: ScreenCaptureKitOwnerLease.LeaseError.ownedByAnotherProcess(
+            path: fixture.lockURL.path,
+            receipt: childReceipt))
+        {
+            try contender.claim()
+        }
+        #expect(scanCount.value == 0)
+    }
+
+    @Test
     func `Live subprocess receipt fails immediately then process exit releases ownership`() async throws {
         let fixture = try LeaseFixture(name: "subprocess")
         defer { fixture.removeLockPath() }
