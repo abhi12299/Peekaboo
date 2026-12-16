@@ -8,6 +8,8 @@ protocol ActivityPillSurface: AnyObject {
     func show(text: String)
     /// Animated: the pill leaves with its exit animation. Not animated: the window leaves the screen now.
     func hide(animated: Bool)
+    /// The last action ended: the pill looks pleased until it hides or new work begins.
+    func showDone()
 }
 
 /// Shows "Peekaboo is active" while any action runs and hides it `linger` seconds after the last one ends.
@@ -108,6 +110,7 @@ final class ActivityPillController {
         if self.isRunning { self.lastText = self.text }
         guard !self.isShown else {
             self.surface.show(text: self.lastText)
+            if self.lingering { self.surface.showDone() }
             return
         }
         self.showRetryWork?.cancel()
@@ -117,6 +120,7 @@ final class ActivityPillController {
         }
         if shown {
             self.isShown = true
+            if self.lingering { self.surface.showDone() }
         } else {
             self.showRetryWork = self.schedule(Self.showRetry) { [weak self] in
                 guard let self, self.shouldShow else { return }
@@ -157,6 +161,7 @@ final class ActivityPillController {
         if self.actions.isEmpty {
             self.hideWork?.cancel()
             self.lingering = true
+            if self.isShown { self.surface.showDone() }
             self.hideWork = self.schedule(Self.linger) { [weak self] in
                 guard let self, self.actions.isEmpty else { return }
                 self.lingering = false
@@ -265,6 +270,9 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
     private var ticks = 0
     private var nextBlink = 0
     private var nextGlance = 0
+    private var face = PillFace.calm
+    /// When a passing look (surprise, curiosity) goes back to calm.
+    private var calmAt: Int?
 
     private var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -389,6 +397,11 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         CATransaction.commit()
     }
 
+    func showDone() {
+        guard self.shownWidth != nil else { return }
+        self.setFace(.pleased, animated: true)
+    }
+
     // MARK: Showing and updating
 
     private func appear(text: String, textWidth: CGFloat, width: CGFloat, screen: NSScreen) {
@@ -409,14 +422,17 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         self.text.string = text
         CATransaction.commit()
         self.panel.orderFrontRegardless()
-        self.playEntrance(quiet: quiet)
         self.startTicking()
+        self.setFace(quiet || self.reduceMotion ? .calm : .surprised, animated: false, for: 7)
+        self.playEntrance(quiet: quiet)
     }
 
     /// A pill that is up gets new text. Only a new width moves the glass; the same width leaves a running morph
     /// alone.
     private func update(text: String, textWidth: CGFloat, width: CGFloat, from target: CGFloat, screen: NSScreen) {
+        if self.face == .pleased { self.setFace(.calm, animated: true) }
         if self.text.string as? String != text {
+            self.setFace(.curious(raised: Bool.random() ? .left : .right), animated: true, for: 12)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             if !self.reduceMotion {
@@ -583,12 +599,13 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         guard self.shownWidth != nil else { return }
         self.dodge()
         self.ticks += 1
-        guard !self.reduceMotion else { return }
+        if let calmAt = self.calmAt, self.ticks >= calmAt { self.setFace(.calm, animated: true) }
+        guard !self.reduceMotion, self.face != .pleased else { return }
         if self.ticks >= self.nextBlink {
             self.blink(twice: Int.random(in: 0..<4) == 0)
             self.nextBlink = self.ticks + Int.random(in: 30...55)
         }
-        if self.ticks >= self.nextGlance {
+        if self.ticks >= self.nextGlance, self.face == .calm {
             self.glance(toLeft: Bool.random())
             self.nextGlance = self.ticks + Int.random(in: 45...80)
         }
@@ -605,6 +622,18 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         }
     }
 
+    /// Sets the face; a passing look goes back to calm after `ticks` ticks.
+    private func setFace(_ face: PillFace, animated: Bool, for ticks: Int? = nil) {
+        self.face = face
+        self.calmAt = ticks.map { self.ticks + $0 }
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || self.reduceMotion)
+        CATransaction.setAnimationDuration(0.22)
+        self.leftEye.show(face)
+        self.rightEye.show(face)
+        CATransaction.commit()
+    }
+
     /// The eyes shut to a small arc and open again; the brows dip with them.
     private func blink(twice: Bool) {
         for eye in [self.leftEye, self.rightEye] {
@@ -613,24 +642,22 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         }
     }
 
-    /// The pupils look to one side for a moment; the brow on that side goes up, curious.
+    /// The eyes look to one side for a moment, with the brow on that side raised: curious.
     private func glance(toLeft: Bool) {
         for eye in [self.leftEye, self.rightEye] {
-            eye.glance(by: toLeft ? -1.6 : 1.6, raisesBrow: eye.side == (toLeft ? .left : .right))
+            eye.glance(by: toLeft ? -1.4 : 1.4)
         }
+        self.setFace(.curious(raised: toLeft ? .left : .right), animated: true, for: 16)
     }
 
-    /// Something new: the eyes pop wide and both brows go up.
+    /// Something new: the eyes pop wide for a moment.
     private func lookUp() {
         guard !self.reduceMotion else { return }
         let pop = CAKeyframeAnimation(keyPath: "transform.scale")
-        pop.values = [1, 1.3, 0.94, 1]
+        pop.values = [1, 1.25, 0.95, 1]
         pop.keyTimes = [0, 0.35, 0.7, 1]
         pop.duration = 0.38
         self.eyes.add(pop, forKey: "pop")
-        for eye in [self.leftEye, self.rightEye] {
-            eye.raiseBrow(by: 2, for: 0.7)
-        }
     }
 
     private func stopAnimations() {
@@ -666,22 +693,46 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
     }
 }
 
-/// One of the pill's eyes: a white circle with a dark pupil that glances about, a closed lid (a small arc, like a
-/// shut eye) that shows while it blinks, and a brow above it. Its animations are short and one-shot.
+/// The pill's look. Calm while it works; surprised as it appears; curious (one brow up) when something new comes
+/// along or it glances aside; pleased (eyes closed in happy arcs) once the work is done.
+enum PillFace: Equatable {
+    case calm
+    case surprised
+    case curious(raised: PillEye.Side)
+    case pleased
+}
+
+/// One of the pill's eyes: a white eye with a big pupil and a catch light, a brow whose shape carries the
+/// expression, a shut lid (a small arc) for blinks, and happy arcs for the pleased face. Short, one-shot animations.
 @MainActor
-private final class PillEye {
+final class PillEye {
     enum Side { case left, right }
+
+    /// A brow as a thick, slightly curved stroke: the height of its outer and inner ends and how much it arches.
+    struct Brow {
+        let outer: CGFloat
+        let inner: CGFloat
+        let arch: CGFloat
+    }
+
+    static let calm = Brow(outer: 10.1, inner: 10.5, arch: 0.9)
+    static let surprised = Brow(outer: 11.6, inner: 12, arch: 1.6)
+    static let raised = Brow(outer: 11.5, inner: 11.1, arch: 1.9)
+    static let flat = Brow(outer: 10, inner: 9.8, arch: 0.3)
+    static let pleased = Brow(outer: 10.3, inner: 10.9, arch: 1.3)
 
     let side: Side
     let root = CALayer()
-    /// The open eye (white and pupil); a blink squeezes it shut.
+    /// The open eye (white, pupil, catch light); a blink squeezes it shut.
     let open = CALayer()
-    let pupil = CAShapeLayer()
+    /// Pupil and catch light, which glance together.
+    let iris = CALayer()
     let lid = CAShapeLayer()
+    let happy = CAShapeLayer()
     let brow = CAShapeLayer()
 
     var animatedLayers: [CALayer?] {
-        [self.open, self.pupil, self.lid, self.brow]
+        [self.open, self.iris, self.lid, self.happy, self.brow]
     }
 
     init(side: Side) {
@@ -693,50 +744,81 @@ private final class PillEye {
         let ball = CAShapeLayer()
         ball.path = CGPath(ellipseIn: bounds, transform: nil)
         ball.fillColor = white
-        ball.shadowColor = PhantomCursorRenderer.Palette.accent.cgColor
-        ball.shadowOpacity = 0.8
-        ball.shadowRadius = 2
-        ball.shadowOffset = .zero
-        let pupilSize: CGFloat = 3.8
-        self.pupil.path = CGPath(
-            ellipseIn: CGRect(x: (size - pupilSize) / 2, y: size * 0.24, width: pupilSize, height: pupilSize),
+        self.iris.frame = bounds
+        let pupilSize: CGFloat = 4.6
+        let pupilRect = CGRect(x: (size - pupilSize) / 2, y: size * 0.2, width: pupilSize, height: pupilSize)
+        let pupil = CAShapeLayer()
+        pupil.path = CGPath(ellipseIn: pupilRect, transform: nil)
+        pupil.fillColor = NSColor(srgbRed: 0.09, green: 0.1, blue: 0.16, alpha: 1).cgColor
+        let sparkle = CAShapeLayer()
+        sparkle.path = CGPath(
+            ellipseIn: CGRect(x: pupilRect.midX + 0.3, y: pupilRect.midY + 0.4, width: 1.4, height: 1.4),
             transform: nil)
-        self.pupil.fillColor = NSColor(srgbRed: 0.07, green: 0.08, blue: 0.12, alpha: 1).cgColor
+        sparkle.fillColor = white
+        self.iris.addSublayer(pupil)
+        self.iris.addSublayer(sparkle)
         self.open.addSublayer(ball)
-        self.open.addSublayer(self.pupil)
+        self.open.addSublayer(self.iris)
 
-        // The lower half of a circle (y grows upward here), drawn as a stroke: a shut eye.
-        let arc = CGMutablePath()
-        arc.addArc(
+        // A shut eye: the lower half of a circle (y grows upward here).
+        let shut = CGMutablePath()
+        shut.addArc(
             center: CGPoint(x: size / 2, y: size * 0.6),
             radius: size * 0.42,
             startAngle: .pi,
             endAngle: 2 * .pi,
             clockwise: false)
-        self.lid.path = arc
+        self.lid.path = shut
         self.lid.opacity = 0
-
-        // A shallow arch above the eye, tilted so its inner end sits a little higher: a friendly, eager look.
-        self.brow.frame = CGRect(x: 0, y: size + 1.5, width: size, height: 2.5)
-        let arch = CGMutablePath()
-        arch.addArc(
-            center: CGPoint(x: size / 2, y: -4.6),
-            radius: 6,
-            startAngle: 1.05,
-            endAngle: 2.09,
+        // A happy, closed eye: the upper half of a circle, like ^.
+        let smile = CGMutablePath()
+        smile.addArc(
+            center: CGPoint(x: size / 2, y: size * 0.32),
+            radius: size * 0.4,
+            startAngle: 0,
+            endAngle: .pi,
             clockwise: false)
-        self.brow.path = arch
-        self.brow.setAffineTransform(CGAffineTransform(rotationAngle: side == .left ? 0.12 : -0.12))
-        for stroke in [self.lid, self.brow] {
+        self.happy.path = smile
+        self.happy.opacity = 0
+        for (stroke, width) in [(self.lid, 1.6), (self.happy, 1.8), (self.brow, 1.7)] {
             stroke.strokeColor = white
             stroke.fillColor = nil
-            stroke.lineWidth = stroke === self.lid ? 1.6 : 1.3
+            stroke.lineWidth = width
             stroke.lineCap = .round
         }
+        self.brow.frame = bounds
+        self.brow.path = self.browPath(Self.calm)
 
         self.root.addSublayer(self.open)
         self.root.addSublayer(self.lid)
+        self.root.addSublayer(self.happy)
         self.root.addSublayer(self.brow)
+    }
+
+    /// Shows a face; inside an animating transaction the brow reshapes and the eyes cross-fade.
+    func show(_ face: PillFace) {
+        let brow: Brow = switch face {
+        case .calm: Self.calm
+        case .surprised: Self.surprised
+        case let .curious(raised): raised == self.side ? Self.raised : Self.flat
+        case .pleased: Self.pleased
+        }
+        self.brow.path = self.browPath(brow)
+        self.open.opacity = face == .pleased ? 0 : 1
+        self.happy.opacity = face == .pleased ? 1 : 0
+    }
+
+    /// The brow's stroke from its outer to its inner end (the inner end faces the other eye).
+    private func browPath(_ brow: Brow) -> CGPath {
+        let size = ActivityPillPanelSurface.Metrics.eye
+        let outerX: CGFloat = self.side == .left ? 0.6 : size - 0.6
+        let innerX: CGFloat = self.side == .left ? size - 0.6 : 0.6
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: outerX, y: brow.outer))
+        path.addQuadCurve(
+            to: CGPoint(x: innerX, y: brow.inner),
+            control: CGPoint(x: size / 2, y: max(brow.outer, brow.inner) + brow.arch))
+        return path
     }
 
     func blink(at time: CFTimeInterval) {
@@ -753,26 +835,15 @@ private final class PillEye {
         self.open.add(step("transform.scale.y", [1, 0.12, 0.12, 1]), forKey: key + ".squeeze")
         self.open.add(step("opacity", [1, 0, 0, 1]), forKey: key + ".open")
         self.lid.add(step("opacity", [0, 1, 1, 0]), forKey: key + ".lid")
-        self.brow.add(step("transform.translation.y", [0, -0.7, -0.7, 0]), forKey: key + ".brow")
+        self.brow.add(step("transform.translation.y", [0, -0.8, -0.8, 0]), forKey: key + ".brow")
     }
 
-    func glance(by offset: Double, raisesBrow: Bool) {
+    func glance(by offset: Double) {
         let look = CAKeyframeAnimation(keyPath: "transform.translation.x")
         look.values = [0, offset, offset, 0]
         look.keyTimes = [0, 0.15, 0.8, 1]
         look.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: 3)
         look.duration = 1.6
-        self.pupil.add(look, forKey: "glance")
-        if raisesBrow { self.raiseBrow(by: 1.2, for: 1.6) }
-    }
-
-    func raiseBrow(by height: Double, for duration: TimeInterval) {
-        let lift = CAKeyframeAnimation(keyPath: "transform.translation.y")
-        lift.values = [0, height, height, 0]
-        lift.keyTimes = [0, 0.2, 0.75, 1]
-        lift.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: 3)
-        lift.duration = duration
-        lift.isAdditive = true
-        self.brow.add(lift, forKey: "lift")
+        self.iris.add(look, forKey: "glance")
     }
 }

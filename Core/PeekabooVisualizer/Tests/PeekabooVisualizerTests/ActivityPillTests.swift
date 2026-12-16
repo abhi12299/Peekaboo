@@ -179,7 +179,7 @@ extension ActivityPillTests {
             clock.fire(delay: ActivityPillController.showRetry)
         }
 
-        #expect(surface.events.last == "show Peekaboo is active")
+        #expect(surface.events.suffix(2) == ["show Peekaboo is active", "done"])
         clock.fire(delay: ActivityPillController.linger)
         #expect(surface.events.last == "hide")
     }
@@ -298,6 +298,33 @@ extension ActivityPillTests {
         #expect(Double(ActivityPillPanelSurface.Metrics.horizontalMargin(forWidth: CGFloat(width))) >= reach + 1)
     }
 
+    /// When the last action ends the pill looks pleased for its linger (also after a capture held it back then);
+    /// a new action brings the working face back.
+    @Test
+    func `the pill looks pleased once the last action ends`() {
+        let surface = FakePillSurface()
+        let clock = ManualPillClock()
+        let pill = ActivityPillController(surface: surface, schedule: clock.schedule) { show in
+            show()
+            return true
+        }
+
+        pill.begin(id: "a", label: nil)
+        pill.begin(id: "b", label: nil)
+        pill.end(id: "a")
+        #expect(!surface.events.contains("done"))
+
+        pill.end(id: "b")
+        #expect(surface.events.last == "done")
+
+        pill.suppress(for: 5)
+        pill.release()
+        #expect(surface.events.suffix(2) == ["show Peekaboo is active", "done"])
+
+        pill.begin(id: "c", label: nil)
+        #expect(surface.events.last == "show Peekaboo is active")
+    }
+
     /// A suppress request hides the pill (also one made during the suppression) until the release request.
     @Test
     func `suppress and release requests hide and restore the pill`() {
@@ -359,6 +386,7 @@ final class FakePillSurface: ActivityPillSurface {
     var events: [String] = []
     func show(text: String) { self.events.append("show \(text)") }
     func hide(animated: Bool) { self.events.append(animated ? "hide" : "hide now") }
+    func showDone() { self.events.append("done") }
 }
 
 @MainActor
