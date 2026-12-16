@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import PeekabooFoundation
 import UniformTypeIdentifiers
@@ -626,9 +627,10 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
         let slotPasteboard = NSPasteboard(name: slotName)
         let saved = try ClipboardSlotLock.withLock(slotName.rawValue) {
             let previous = self.capture(from: slotPasteboard).items
-            slotPasteboard.clearContents()
+            // The generation clearContents returns is this save's claim on the slot; any later change is
+            // another writer's.
+            let ownGeneration = slotPasteboard.clearContents()
             let written = slotPasteboard.writeObjects(objects)
-            let ownGeneration = slotPasteboard.changeCount
             let saved = written ? self.capture(from: slotPasteboard).items : []
             guard written, self.slotReadbackMatches(saved, items) else {
                 throw self.rollBack(
@@ -756,7 +758,7 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
             // was read; otherwise keep the backup. The generation is checked last, under the slot lock that
             // save also takes, so a save during the clipboard read-back is never erased.
             let confirmed = self.matches(items: restoredItems)
-            let cleared = confirmed && ClipboardSlotLock.withLock(slotPasteboard.name.rawValue) {
+            let cleared = try confirmed && ClipboardSlotLock.withLock(slotPasteboard.name.rawValue) {
                 guard slotPasteboard.changeCount == slotGeneration else { return false }
                 slotPasteboard.clearContents()
                 return true
@@ -904,14 +906,28 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
 }
 
 /// Serializes changes to one clipboard slot across Peekaboo processes (several MCP servers can share a slot).
+/// A change never runs unlocked: if the lock cannot be taken, the change is refused.
 enum ClipboardSlotLock {
-    static func withLock<T>(_ slotName: String, _ body: () throws -> T) rethrows -> T {
-        let safe = slotName.map { $0.isLetter || $0.isNumber || $0 == "." ? $0 : "_" }
-        let path = NSTemporaryDirectory() + "peekaboo-clipboard-slot-" + String(safe.suffix(120)) + ".lock"
-        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { return try body() }
+    /// A bounded ASCII file name: a SHA-256 digest of the full slot board name.
+    static func lockPath(for slotName: String) -> String {
+        let digest = SHA256.hash(data: Data(slotName.utf8)).map { String(format: "%02x", $0) }.joined()
+        let directory = NSTemporaryDirectory()
+        return (directory.hasSuffix("/") ? directory : directory + "/") + "peekaboo-clipboard-slot-\(digest).lock"
+    }
+
+    static func withLock<T>(_ slotName: String, path: String? = nil, _ body: () throws -> T) throws -> T {
+        let fd = open(path ?? self.lockPath(for: slotName), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw ClipboardServiceError.writeFailed("Could not lock clipboard slot storage; nothing was changed.")
+        }
         defer { close(fd) }
-        flock(fd, LOCK_EX)
+        var locked = flock(fd, LOCK_EX)
+        while locked != 0, errno == EINTR {
+            locked = flock(fd, LOCK_EX)
+        }
+        guard locked == 0 else {
+            throw ClipboardServiceError.writeFailed("Could not lock clipboard slot storage; nothing was changed.")
+        }
         defer { flock(fd, LOCK_UN) }
         return try body()
     }
