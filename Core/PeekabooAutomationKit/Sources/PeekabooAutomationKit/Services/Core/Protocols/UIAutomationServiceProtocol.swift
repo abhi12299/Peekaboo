@@ -16,6 +16,10 @@ public struct DragOperationRequest: Sendable, Equatable {
     public let modifiers: String?
     public let button: DragButton
     public let profile: MouseMovementProfile
+    /// Pause after mouse-down before the first move; nil uses the target's default.
+    public let holdMilliseconds: Int?
+    /// Pause at the end point before mouse-up; nil uses the target's default.
+    public let settleMilliseconds: Int?
 
     public init(
         from: CGPoint,
@@ -24,8 +28,12 @@ public struct DragOperationRequest: Sendable, Equatable {
         steps: Int,
         modifiers: String?,
         button: DragButton = .left,
-        profile: MouseMovementProfile)
+        profile: MouseMovementProfile,
+        holdMilliseconds: Int? = nil,
+        settleMilliseconds: Int? = nil)
     {
+        self.holdMilliseconds = holdMilliseconds
+        self.settleMilliseconds = settleMilliseconds
         self.from = from
         self.to = to
         self.duration = duration

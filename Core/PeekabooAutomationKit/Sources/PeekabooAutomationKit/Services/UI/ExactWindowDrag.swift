@@ -15,6 +15,10 @@ public struct ExactWindowDragRequest: Codable, Equatable, Sendable {
     public let durationMilliseconds: Int
     public let steps: Int
     public let button: ExactWindowHeldPointerButton
+    /// Pause after the press before the first move; nil uses the default.
+    public let holdMilliseconds: Int?
+    /// Pause at the end point before the release; nil uses the default.
+    public let settleMilliseconds: Int?
 
     public init(
         snapshotID: String,
@@ -23,8 +27,12 @@ public struct ExactWindowDragRequest: Codable, Equatable, Sendable {
         to: CGPoint,
         durationMilliseconds: Int = 500,
         steps: Int = 20,
-        button: ExactWindowHeldPointerButton = .left)
+        button: ExactWindowHeldPointerButton = .left,
+        holdMilliseconds: Int? = nil,
+        settleMilliseconds: Int? = nil)
     {
+        self.holdMilliseconds = holdMilliseconds
+        self.settleMilliseconds = settleMilliseconds
         self.snapshotID = snapshotID
         self.target = target
         self.from = from

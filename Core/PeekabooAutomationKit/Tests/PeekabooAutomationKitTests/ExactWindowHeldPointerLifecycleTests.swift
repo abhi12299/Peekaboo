@@ -563,6 +563,24 @@ extension ExactWindowHeldPointerLifecycleTests {
     }
 
     @Test
+    func `a background drag holds after the press and settles at the end before release`() async throws {
+        let sleeps = DragSleepProbe()
+        let fixture = self.makeFixture(dragSleeper: { duration in sleeps.record(duration) })
+        sleeps.postedCount = { fixture.state.postedTypes.count }
+        let request = try fixture.dragRequest(button: .left)
+
+        _ = try await fixture.lifecycle.drag(request: request, boundTo: nil)
+
+        let recorded = sleeps.entries
+        // Primer + down are posted before the hold; every sample is posted before the settle.
+        #expect(recorded.first?.duration == .milliseconds(50))
+        #expect(recorded.first?.postedCount == 2)
+        #expect(recorded.last?.duration == .milliseconds(150))
+        #expect(recorded.last?.postedCount == 2 + request.steps)
+        #expect(recorded.count == request.steps + 2)
+    }
+
+    @Test
     func `a background drag in a remote desktop window is refused before any event`() async throws {
         let fixture = self.makeFixture(isRemoteCanvasProcess: true)
         let request = try fixture.dragRequest(button: .left)
@@ -778,5 +796,20 @@ extension ExactWindowHeldPointerLifecycleTests {
         let terminal = try await fixture.lifecycle.revoke(owner: owner, receipt: started.payload)
         #expect(terminal.lifecycleDispatchedUnitCount == 4)
         #expect(fixture.state.postedPoints.last == CGPoint(x: 100, y: 100))
+    }
+}
+
+@MainActor
+final class DragSleepProbe {
+    struct Entry: Equatable {
+        let duration: Duration
+        let postedCount: Int
+    }
+
+    var postedCount: () -> Int = { 0 }
+    private(set) var entries: [Entry] = []
+
+    func record(_ duration: Duration) {
+        self.entries.append(Entry(duration: duration, postedCount: self.postedCount()))
     }
 }

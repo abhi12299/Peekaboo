@@ -1,3 +1,4 @@
+import AppKit
 @preconcurrency import AXorcist
 import CoreGraphics
 import Foundation
@@ -15,7 +16,29 @@ public final class GestureService {
         let flag: CGEventFlags
     }
 
-    public init() {}
+    private let postEvent: @MainActor (CGEvent) -> Void
+    private let sleep: @MainActor (Duration) async throws -> Void
+    private let isRemoteCanvasTarget: @MainActor () -> Bool
+
+    public convenience init() {
+        self.init(
+            postEvent: { $0.post(tap: .cghidEventTap) }, // the only real post
+            sleep: { try await Task.sleep(for: $0) },
+            isRemoteCanvasTarget: {
+                RemoteCanvasApplications.contains(
+                    bundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+            })
+    }
+
+    init(
+        postEvent: @escaping @MainActor (CGEvent) -> Void,
+        sleep: @escaping @MainActor (Duration) async throws -> Void,
+        isRemoteCanvasTarget: @escaping @MainActor () -> Bool)
+    {
+        self.postEvent = postEvent
+        self.sleep = sleep
+        self.isRemoteCanvasTarget = isRemoteCanvasTarget
+    }
 
     /// Perform a swipe gesture
     public func swipe(
@@ -72,12 +95,22 @@ public final class GestureService {
             profile: request.profile)
         let modifierKeys = Self.heldModifierKeys(for: request.modifiers)
         let modifierEvents = try self.makeModifierEvents(for: modifierKeys)
-        modifierEvents.down.forEach { $0.post(tap: .cghidEventTap) }
+        modifierEvents.down.forEach { self.postEvent($0) }
         defer {
-            modifierEvents.up.forEach { $0.post(tap: .cghidEventTap) }
+            modifierEvents.up.forEach { self.postEvent($0) }
         }
 
-        try await self.performDrag(path: path, start: request.from, button: request.button)
+        let pacing = DragPacing.resolve(
+            holdMilliseconds: request.holdMilliseconds,
+            settleMilliseconds: request.settleMilliseconds,
+            isRemoteCanvas: self.isRemoteCanvasTarget())
+        try await self.playDragPath(
+            path.points,
+            from: request.from,
+            to: request.to,
+            button: request.button == .right ? .right : .left,
+            duration: path.duration,
+            pacing: pacing)
 
         self.logger.debug("Drag completed")
     }
@@ -158,19 +191,13 @@ public final class GestureService {
         start: CGPoint,
         button: MouseButton) async throws
     {
-        try await self.playDragPath(path.points, from: start, button: button, duration: path.duration)
-    }
-
-    private func performDrag(
-        path: HumanMousePath,
-        start: CGPoint,
-        button: DragButton) async throws
-    {
         try await self.playDragPath(
             path.points,
             from: start,
-            button: button == .right ? .right : .left,
-            duration: path.duration)
+            to: path.points.last ?? start,
+            button: button,
+            duration: path.duration,
+            pacing: .immediate)
     }
 
     private func makeModifierEvents(for keys: [HeldModifierKey]) throws -> (down: [CGEvent], up: [CGEvent]) {
@@ -246,10 +273,14 @@ public final class GestureService {
     private func playDragPath(
         _ points: [CGPoint],
         from start: CGPoint,
+        to end: CGPoint,
         button: MouseButton,
-        duration: Int) async throws
+        duration: Int,
+        pacing: DragPacing) async throws
     {
-        guard let end = points.last else { return }
+        guard !points.isEmpty else { return }
+        // The last move lands exactly on the end point, whatever the path generator produced.
+        let path = points.last == end ? points : points + [end]
         let mouseButton: CGMouseButton = button == .left ? .left : .right
         let downType: CGEventType = button == .left ? .leftMouseDown : .rightMouseDown
         let draggedType: CGEventType = button == .left ? .leftMouseDragged : .rightMouseDragged
@@ -269,14 +300,17 @@ public final class GestureService {
         }
 
         var lastPoint = start
-        downEvent.post(tap: .cghidEventTap)
+        self.postEvent(downEvent)
         defer {
             upEvent.location = lastPoint
-            upEvent.post(tap: .cghidEventTap)
+            self.postEvent(upEvent)
+        }
+        if pacing.holdMilliseconds > 0 {
+            try await self.sleep(.milliseconds(pacing.holdMilliseconds))
         }
 
-        let delay = Self.stepDelay(durationMilliseconds: duration, steps: points.count)
-        for (index, point) in points.enumerated() {
+        let delay = Self.stepDelay(durationMilliseconds: duration, steps: path.count)
+        for (index, point) in path.enumerated() {
             guard let dragEvent = CGEvent(
                 mouseEventSource: nil,
                 mouseType: draggedType,
@@ -285,11 +319,31 @@ public final class GestureService {
             else {
                 throw UIAutomationError.failedToCreateEvent
             }
-            dragEvent.post(tap: .cghidEventTap)
+            self.postEvent(dragEvent)
             lastPoint = point
-            if index < points.count - 1 {
+            if index < path.count - 1 {
                 try await Self.pauseBetweenSteps(for: delay)
             }
         }
+        if pacing.settleMilliseconds > 0 {
+            try await self.sleep(.milliseconds(pacing.settleMilliseconds))
+        }
+    }
+}
+
+/// Pauses around a drag so receivers that sample the pointer see the press and the final position.
+struct DragPacing: Equatable {
+    var holdMilliseconds: Int
+    var settleMilliseconds: Int
+
+    static let immediate = DragPacing(holdMilliseconds: 0, settleMilliseconds: 0)
+    static let local = DragPacing(holdMilliseconds: 50, settleMilliseconds: 150)
+    static let remoteCanvas = DragPacing(holdMilliseconds: 100, settleMilliseconds: 300)
+
+    static func resolve(holdMilliseconds: Int?, settleMilliseconds: Int?, isRemoteCanvas: Bool) -> DragPacing {
+        var pacing = isRemoteCanvas ? Self.remoteCanvas : Self.local
+        if let holdMilliseconds { pacing.holdMilliseconds = max(0, holdMilliseconds) }
+        if let settleMilliseconds { pacing.settleMilliseconds = max(0, settleMilliseconds) }
+        return pacing
     }
 }

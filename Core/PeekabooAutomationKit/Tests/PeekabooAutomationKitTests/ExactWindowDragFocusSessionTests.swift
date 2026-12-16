@@ -27,8 +27,9 @@ struct ExactWindowDragFocusSessionTests {
     func `drag failing midway sends the undo record after the cleanup mouse up`() async throws {
         let log = DragLog()
         let samples = SampleCounter()
+        // Sleeps: the hold after the press, then one before each sample; fail before the second sample.
         let lifecycle = log.lifecycle(dragSleeper: { _ in
-            if samples.next() == 2 { throw PeekabooError.operationError(message: "sample failed") }
+            if samples.next() == 3 { throw PeekabooError.operationError(message: "sample failed") }
         })
 
         do {
@@ -62,7 +63,7 @@ struct ExactWindowDragFocusSessionTests {
     }
 
     @Test
-    func `cancelled drag sends the undo record after the cleanup mouse up`() async throws {
+    func `cancelled drag sends the undo record after the cleanup mouse up`() async {
         let log = DragLog()
         let gate = DragGate()
         let lifecycle = log.lifecycle(dragSleeper: { _ in await gate.wait() })
@@ -110,7 +111,7 @@ struct ExactWindowDragFocusSessionTests {
     }
 
     @Test
-    func `stale receipt refuses before any focus record or pointer event`() async throws {
+    func `stale receipt refuses before any focus record or pointer event`() async {
         let log = DragLog()
 
         await #expect(throws: DesktopActionFailure.self) {

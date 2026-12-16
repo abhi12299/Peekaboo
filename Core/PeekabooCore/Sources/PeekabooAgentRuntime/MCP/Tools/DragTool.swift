@@ -55,6 +55,12 @@ public struct DragTool: MCPTool, MCPWindowObservingTool {
                     description: "Optional. Mouse button to hold during drag.",
                     enum: ["left", "right"],
                     default: "left"),
+                "hold_ms": SchemaBuilder.integer(
+                    description: "Optional. Pause after mouse-down before the first move. Default 50 " +
+                        "(100 in remote-desktop windows)."),
+                "settle_ms": SchemaBuilder.integer(
+                    description: "Optional. Pause at the end point before mouse-up. Default 150 " +
+                        "(300 in remote-desktop windows), so the receiver sees the final position."),
                 MCPActionObservation.argumentName: MCPActionObservation.schemaProperty,
                 "foreground": SchemaBuilder.boolean(
                     description: "Optional. Confirm foreground use of the shared physical cursor. Default: false."),
@@ -130,7 +136,9 @@ public struct DragTool: MCPTool, MCPWindowObservingTool {
                         to: toPoint.point,
                         durationMilliseconds: movement.duration,
                         steps: movement.steps,
-                        button: request.button == .right ? .right : .left)
+                        button: request.button == .right ? .right : .left,
+                        holdMilliseconds: request.holdMilliseconds,
+                        settleMilliseconds: request.settleMilliseconds)
                     try drag.validate()
                     actionResult = try await self.context.snapshots.withSnapshotMutation(
                         snapshotId: snapshotID,
@@ -149,7 +157,9 @@ public struct DragTool: MCPTool, MCPWindowObservingTool {
                             steps: movement.steps,
                             modifiers: request.modifiers,
                             button: request.button,
-                            profile: movement.profile))
+                            profile: movement.profile,
+                            holdMilliseconds: request.holdMilliseconds,
+                            settleMilliseconds: request.settleMilliseconds))
                     actionResult = try MCPGlobalPointerActionResult.compose(
                         setupFocus: setupFocus,
                         pointerAction: pointerAction,

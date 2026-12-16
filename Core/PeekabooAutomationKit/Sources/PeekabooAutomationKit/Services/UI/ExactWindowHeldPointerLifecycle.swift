@@ -468,15 +468,26 @@ final class ExactWindowHeldPointerLifecycle {
             let receipt = started.payload
             let termination: ExactWindowHeldPointerTermination
             do {
+                // Background drags on remote canvases are refused above, so the local pacing applies.
+                let pacing = DragPacing.resolve(
+                    holdMilliseconds: request.holdMilliseconds,
+                    settleMilliseconds: request.settleMilliseconds,
+                    isRemoteCanvas: false)
                 termination = try await withTaskCancellationHandler {
+                    if pacing.holdMilliseconds > 0 {
+                        try await self.dragSleeper(.milliseconds(pacing.holdMilliseconds))
+                    }
                     for index in 1...request.steps {
                         try await self.dragSleeper(.seconds(
                             Double(request.durationMilliseconds) / 1000 / Double(request.steps)))
                         let fraction = CGFloat(index) / CGFloat(request.steps)
-                        let point = CGPoint(
+                        let point = index == request.steps ? request.to : CGPoint(
                             x: request.from.x + (request.to.x - request.from.x) * fraction,
                             y: request.from.y + (request.to.y - request.from.y) * fraction)
                         try self.move(owner: owner, receipt: receipt, to: point)
+                    }
+                    if pacing.settleMilliseconds > 0 {
+                        try await self.dragSleeper(.milliseconds(pacing.settleMilliseconds))
                     }
                     try Task.checkCancellation()
                     if let dispatch = self.holds[receipt.token]?.dispatch {

@@ -15,6 +15,8 @@ struct DragRequest {
     let modifiers: String?
     let button: DragButton
     let profile: MovementProfileOption
+    let holdMilliseconds: Int?
+    let settleMilliseconds: Int?
 
     init(arguments: ToolArguments) throws {
         let foreground = arguments.getBool("foreground") == true
@@ -40,6 +42,14 @@ struct DragRequest {
         let buttonName = (arguments.getString("button") ?? "left").lowercased()
         guard let button = DragButton(rawValue: buttonName) else {
             throw DragToolError("Invalid button '\(buttonName)'. Use 'left' or 'right'.")
+        }
+
+        let holdMilliseconds = try arguments.validatedInt("hold_ms")
+        let settleMilliseconds = try arguments.validatedInt("settle_ms")
+        for (name, value) in [("hold_ms", holdMilliseconds), ("settle_ms", settleMilliseconds)] {
+            if let value, !(0...5000).contains(value) {
+                throw DragToolError("\(name) must be between 0 and 5000.")
+            }
         }
 
         let durationOverride = try arguments.validatedInt("duration")
@@ -85,6 +95,8 @@ struct DragRequest {
         self.modifiers = arguments.getString("modifiers")
         self.button = button
         self.profile = profile
+        self.holdMilliseconds = holdMilliseconds
+        self.settleMilliseconds = settleMilliseconds
     }
 }
 
