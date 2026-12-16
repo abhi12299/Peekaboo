@@ -337,7 +337,8 @@ struct ExactWindowHeldPointerLifecycleTests {
         dragSleeper: @escaping @MainActor @Sendable (Duration) async throws -> Void = { _ in },
         ownerCapacity: Int = 1024,
         terminalRetentionCapacity: Int = 256,
-        terminalRetentionDuration: TimeInterval = 60) -> Fixture
+        terminalRetentionDuration: TimeInterval = 60,
+        isRemoteCanvasProcess: Bool = false) -> Fixture
     {
         let state = PointerState()
         let bounds = CGRect(x: 10, y: 20, width: 400, height: 300)
@@ -396,7 +397,8 @@ struct ExactWindowHeldPointerLifecycleTests {
             dragSleeper: dragSleeper,
             ownerCapacity: ownerCapacity,
             terminalRetentionCapacity: terminalRetentionCapacity,
-            terminalRetentionDuration: terminalRetentionDuration)
+            terminalRetentionDuration: terminalRetentionDuration,
+            isRemoteCanvasProcess: { _ in isRemoteCanvasProcess })
         return Fixture(
             state: state,
             coordinator: coordinator,
@@ -551,13 +553,29 @@ extension ExactWindowHeldPointerLifecycleTests {
     }
 
     @Test(arguments: [0, 97, Int.max])
-    func `unbounded drag requests refuse before owner allocation`(steps: Int) async throws {
+    func `unbounded drag requests refuse before owner allocation`(steps: Int) async {
         let fixture = self.makeFixture()
         await #expect(throws: DesktopActionFailure.self) {
             _ = try await fixture.lifecycle.drag(request: fixture.dragRequest(steps: steps), boundTo: nil)
         }
         #expect(fixture.lifecycle.registeredOwnerCountForTesting == 0)
         #expect(fixture.state.postedTypes.isEmpty)
+    }
+
+    @Test
+    func `a background drag in a remote desktop window is refused before any event`() async throws {
+        let fixture = self.makeFixture(isRemoteCanvasProcess: true)
+        let request = try fixture.dragRequest(button: .left)
+
+        do {
+            _ = try await fixture.lifecycle.drag(request: request, boundTo: nil)
+            Issue.record("Expected a pre-dispatch refusal")
+        } catch let failure as DesktopActionFailure {
+            #expect(failure.outcome.state == .refused)
+            #expect(failure.message.contains("remote desktop"))
+        }
+        #expect(fixture.state.postedTypes.isEmpty)
+        #expect(fixture.lifecycle.registeredOwnerCountForTesting == 0)
     }
 
     @Test(arguments: [ExactWindowHeldPointerButton.left, .right])
@@ -641,7 +659,7 @@ extension ExactWindowHeldPointerLifecycleTests {
     }
 
     @Test
-    func `snapshot validation and invalid endpoints fail before any pointer dispatch`() async throws {
+    func `snapshot validation and invalid endpoints fail before any pointer dispatch`() async {
         let fixture = self.makeFixture()
         for point in [CGPoint(x: CGFloat.nan, y: 90), CGPoint(x: CGFloat.infinity, y: 90), CGPoint(x: 1000, y: 90)] {
             await #expect(throws: DesktopActionFailure.self) {

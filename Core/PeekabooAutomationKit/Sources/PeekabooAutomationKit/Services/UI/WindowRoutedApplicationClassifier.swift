@@ -6,6 +6,8 @@ enum WindowRoutedApplicationKind: Equatable {
     case catalyst
     case chromium
     case electron
+    /// A remote-desktop, VNC or VDI client whose window streams a remote screen as pixels.
+    case remoteCanvas
 }
 
 /// A narrow runtime gate for process-targeted pointer delivery.
@@ -54,6 +56,9 @@ struct WindowRoutedApplicationClassifier {
 
     var kind: WindowRoutedApplicationKind {
         let normalizedBundleIdentifier = self.metadata.bundleIdentifier?.lowercased() ?? ""
+        if RemoteCanvasApplications.contains(bundleIdentifier: normalizedBundleIdentifier) {
+            return .remoteCanvas
+        }
         if Self.chromiumBundlePrefixes.contains(where: normalizedBundleIdentifier.hasPrefix) {
             return .chromium
         }
@@ -72,7 +77,7 @@ struct WindowRoutedApplicationClassifier {
         switch self.kind {
         case .catalyst, .chromium, .electron:
             .skyLight
-        case .appKit:
+        case .appKit, .remoteCanvas:
             .publicCGEvent
         }
     }

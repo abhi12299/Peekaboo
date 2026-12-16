@@ -232,6 +232,7 @@ final class ExactWindowHeldPointerLifecycle {
     private let dragSleeper: @MainActor @Sendable (Duration) async throws -> Void
     /// Makes the target window key around a one-shot left drag; `nil` dispatches drags without it.
     private let backgroundFocusSession: BackgroundFocusSession?
+    private let isRemoteCanvasProcess: @MainActor (pid_t) -> Bool
     private let ownerCapacity: Int
     private let terminalRetentionCapacity: Int
     private let terminalRetentionDuration: TimeInterval
@@ -254,8 +255,10 @@ final class ExactWindowHeldPointerLifecycle {
         ownerCapacity: Int = 1024,
         terminalRetentionCapacity: Int = 256,
         terminalRetentionDuration: TimeInterval = 60,
-        backgroundFocusSession: BackgroundFocusSession? = nil)
+        backgroundFocusSession: BackgroundFocusSession? = nil,
+        isRemoteCanvasProcess: @escaping @MainActor (pid_t) -> Bool = RemoteCanvasApplications.isRemoteCanvasProcess)
     {
+        self.isRemoteCanvasProcess = isRemoteCanvasProcess
         self.laneCoordinator = laneCoordinator
         self.pointerDriver = pointerDriver
         self.processStartIdentityProvider = processStartIdentityProvider
@@ -291,6 +294,9 @@ final class ExactWindowHeldPointerLifecycle {
         -> UIAutomationActionResult<ExactWindowHeldPointerReceipt>
     {
         self.pruneTerminalHolds()
+        if self.isRemoteCanvasProcess(request.windowIdentity.ownerProcessIdentifier) {
+            throw RemoteCanvasApplications.backgroundInputRefusal()
+        }
         guard request.expiresAfterSeconds.isFinite,
               (0.05...30).contains(request.expiresAfterSeconds)
         else { throw ExactWindowHeldPointerLifecycleError.invalidExpiry }
@@ -441,6 +447,9 @@ final class ExactWindowHeldPointerLifecycle {
     {
         try Task.checkCancellation()
         try request.validate()
+        if self.isRemoteCanvasProcess(request.target.identity.ownerProcessIdentifier) {
+            throw RemoteCanvasApplications.backgroundInputRefusal()
+        }
         let target = DesktopTargetIdentity(exactWindow: request.target)
         let owner = try self.createOwner(boundTo: processIdentity)
         do {

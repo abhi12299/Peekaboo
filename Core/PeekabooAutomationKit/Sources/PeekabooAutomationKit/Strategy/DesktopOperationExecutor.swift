@@ -7,9 +7,14 @@ import PeekabooFoundation
 final class DesktopOperationExecutor {
     private let logger = Logger(subsystem: "boo.peekaboo.core", category: "DesktopOperationExecutor")
     private let laneCoordinator: DesktopOperationLaneCoordinator
+    private let isRemoteCanvasProcess: @MainActor (pid_t) -> Bool
 
-    init(laneCoordinator: DesktopOperationLaneCoordinator = .shared) {
+    init(
+        laneCoordinator: DesktopOperationLaneCoordinator = .shared,
+        isRemoteCanvasProcess: @escaping @MainActor (pid_t) -> Bool = RemoteCanvasApplications.isRemoteCanvasProcess)
+    {
         self.laneCoordinator = laneCoordinator
+        self.isRemoteCanvasProcess = isRemoteCanvasProcess
     }
 
     func execute(_ plan: DesktopOperationPlan) async throws -> UIInputExecutionResult {
@@ -45,6 +50,12 @@ final class DesktopOperationExecutor {
     }
 
     private func executePrepared(_ plan: DesktopOperationPlan) async throws -> UIInputExecutionResult {
+        if plan.deliveryIntent == .background,
+           let processIdentifier = plan.captureReceipt.processIdentifier,
+           self.isRemoteCanvasProcess(processIdentifier)
+        {
+            throw RemoteCanvasApplications.backgroundInputRefusal()
+        }
         let startedAt = Date()
         try await plan.prepare()
         let routing = plan.routing()

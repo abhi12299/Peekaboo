@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import PeekabooFoundation
 
 /// Apps whose windows stream a remote screen as pixels (remote desktop, VNC, VDI clients).
 ///
@@ -29,5 +31,19 @@ enum RemoteCanvasApplications {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
         return self.defaultBundleIdentifiers.union(extra)
+    }
+
+    @MainActor
+    static func isRemoteCanvasProcess(_ processIdentifier: pid_t) -> Bool {
+        self.contains(bundleIdentifier: NSRunningApplication(processIdentifier: processIdentifier)?.bundleIdentifier)
+    }
+
+    /// Background input never reaches a remote-desktop window; say so before anything is sent.
+    static func backgroundInputRefusal() -> DesktopActionFailure {
+        .preDispatchRefusal(
+            reason: .operationUnsupported,
+            message: "This window streams a remote desktop. Background input does not reach the remote side, " +
+                "so nothing was sent.",
+            hint: "Use foreground=true for clicks, typing, keys, scrolls and drags in this window.")
     }
 }
