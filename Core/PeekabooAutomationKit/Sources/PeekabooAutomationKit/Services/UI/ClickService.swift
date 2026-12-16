@@ -586,6 +586,7 @@ public final class ClickService {
                 afterClickAt: adjusted,
                 clickType: clickType,
                 expectedIdentifier: element.attributes["identifier"],
+                targetElementType: element.type,
                 targetProcessIdentifier: destination.processIdentifier)
         } catch {
             throw clickPostDispatchFailure(
@@ -651,6 +652,7 @@ public final class ClickService {
                     afterClickAt: adjusted,
                     clickType: clickType,
                     expectedIdentifier: resolvedElement?.attributes["identifier"],
+                    targetElementType: resolvedElement?.type,
                     targetProcessIdentifier: destination.processIdentifier)
             } catch {
                 throw clickPostDispatchFailure(
@@ -708,10 +710,16 @@ public final class ClickService {
         afterClickAt point: CGPoint,
         clickType: ClickType,
         expectedIdentifier: String?,
+        targetElementType: ElementType?,
         targetProcessIdentifier: pid_t?) async throws
     {
         guard clickType == .single else { return }
         guard targetProcessIdentifier == nil else { return }
+        // The nudges recover SwiftUI text inputs whose frame is offset. A control known not to take text
+        // would only receive stray clicks above it. An unknown type may still wrap a text input.
+        if let targetElementType, Self.controlTypesThatNeverTakeText.contains(targetElementType) {
+            return
+        }
 
         let normalizedExpectedIdentifier = expectedIdentifier?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -742,6 +750,10 @@ public final class ClickService {
             }
         }
     }
+
+    private static let controlTypesThatNeverTakeText: Set<ElementType> = [
+        .button, .link, .checkbox, .radioButton, .slider, .menu, .menuItem,
+    ]
 
     private func isFocusedTextInput(expectedIdentifier: String?) -> Bool {
         guard let frontApp = NSWorkspace.shared.frontmostApplication else { return false }

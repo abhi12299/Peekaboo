@@ -135,17 +135,71 @@ struct ClickServiceTargetResolutionTests {
 
     @Test
     @MainActor
-    func `post-click focus failure preserves dispatched outcome for id and query targets`() async throws {
+    func `foreground click on a non-text control sends one click and no focus nudges`() async throws {
+        let synthetic = try await self.foregroundClick(on: .button, target: .elementId("B1"))
+
+        #expect(synthetic.events == [
+            .click(point: CGPoint(x: 70, y: 50), button: .left, count: 1),
+        ])
+    }
+
+    @Test
+    @MainActor
+    func `foreground click on a text field still nudges until the field takes focus`() async throws {
+        let synthetic = try await self.foregroundClick(on: .textField, target: .elementId("B1"))
+
+        #expect(synthetic.events == [
+            .click(point: CGPoint(x: 70, y: 50), button: .left, count: 1),
+            .click(point: CGPoint(x: 70, y: 21), button: .left, count: 1),
+            .click(point: CGPoint(x: 70, y: 26), button: .left, count: 1),
+            .click(point: CGPoint(x: 70, y: 16), button: .left, count: 1),
+            .click(point: CGPoint(x: 70, y: 30), button: .left, count: 1),
+        ])
+    }
+
+    /// Clicks one element in the foreground through a recording driver. The element's identifier is never
+    /// focused, so any text-input nudge runs to the end and every click is recorded, none posted.
+    @MainActor
+    private func foregroundClick(
+        on type: ElementType,
+        target: ClickTarget) async throws -> ClickRecordingSyntheticInputDriver
+    {
         let element = DetectedElement(
             id: "B1",
-            type: .button,
+            type: type,
+            label: "Nudge Target",
+            bounds: CGRect(x: 20, y: 30, width: 100, height: 40),
+            attributes: ["identifier": "peekaboo-nudge-target-never-focused"])
+        let detection = ElementDetectionResult(
+            snapshotId: Self.snapshotID,
+            screenshotPath: "/tmp/shot.png",
+            elements: type == .textField
+                ? DetectedElements(textFields: [element])
+                : DetectedElements(buttons: [element]),
+            metadata: DetectionMetadata(detectionTime: 0, elementCount: 1, method: "test"))
+        let synthetic = ClickRecordingSyntheticInputDriver()
+        let service = try await ClickService(
+            snapshotManager: InMemorySnapshotManager.containing(detection),
+            inputPolicy: UIInputPolicy(defaultStrategy: .synthOnly),
+            syntheticInputDriver: synthetic)
+        _ = try await service.click(target: target, clickType: .single, snapshotId: Self.snapshotID)
+        return synthetic
+    }
+
+    @Test
+    @MainActor
+    func `post-click focus failure preserves dispatched outcome for id and query targets`() async throws {
+        // A text field: only text inputs get the post-click focus nudge whose failure this pins.
+        let element = DetectedElement(
+            id: "B1",
+            type: .textField,
             label: "Post Validation Target",
             bounds: CGRect(x: 20, y: 30, width: 100, height: 40),
             attributes: ["identifier": "peekaboo-post-validation-never-focused"])
         let detection = ElementDetectionResult(
             snapshotId: Self.snapshotID,
             screenshotPath: "/tmp/shot.png",
-            elements: DetectedElements(buttons: [element]),
+            elements: DetectedElements(textFields: [element]),
             metadata: DetectionMetadata(detectionTime: 0, elementCount: 1, method: "test"))
 
         for target in [ClickTarget.elementId("B1"), .query("Post Validation Target")] {
