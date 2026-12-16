@@ -120,6 +120,8 @@ public final class TypeService {
     private let processStartIdentityProvider: @Sendable (pid_t) -> UInt64?
     private let effectConfirmationTiming: ExactLiteralTypingEffectConfirmationTiming
     private let modifierKeyTypingSession: @MainActor () -> ModifierKeyTypingSession?
+    private let typingTargetIsRemoteCanvas: @MainActor (pid_t?) -> Bool
+    let keystrokeSleeper: @MainActor (UInt64) async throws -> Void
 
     public convenience init(
         snapshotManager: (any SnapshotManagerProtocol)? = nil,
@@ -210,7 +212,17 @@ public final class TypeService {
         pixelFocusReceiptPlanner: (@MainActor @Sendable (String) async throws -> SnapshotTargetReceiptPlan)? = nil,
         pixelFocusPlanEntryHook: @escaping @MainActor @Sendable () async throws -> Void = {},
         effectConfirmationTiming: ExactLiteralTypingEffectConfirmationTiming = .live,
-        modifierKeyTypingSession: (@MainActor () -> ModifierKeyTypingSession?)? = nil)
+        modifierKeyTypingSession: (@MainActor () -> ModifierKeyTypingSession?)? = nil,
+        typingTargetIsRemoteCanvas: @escaping @MainActor (pid_t?) -> Bool = { processIdentifier in
+            if let processIdentifier {
+                return RemoteCanvasApplications.isRemoteCanvasProcess(processIdentifier)
+            }
+            return RemoteCanvasApplications.contains(
+                bundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        },
+        keystrokeSleeper: @escaping @MainActor (UInt64) async throws -> Void = {
+            try await Task.sleep(nanoseconds: $0)
+        })
     {
         let manager = snapshotManager ?? SnapshotManager()
         self.snapshotManager = manager
@@ -251,6 +263,8 @@ public final class TypeService {
         }
         self.pixelFocusPlanEntryHook = pixelFocusPlanEntryHook
         self.effectConfirmationTiming = effectConfirmationTiming
+        self.typingTargetIsRemoteCanvas = typingTargetIsRemoteCanvas
+        self.keystrokeSleeper = keystrokeSleeper
         self.modifierKeyTypingSession = modifierKeyTypingSession ?? {
             Self.defaultModifierKeyTypingSession(driver: syntheticInputDriver)
         }
@@ -645,6 +659,10 @@ public final class TypeService {
         var deliverySummary = TypeActionDeliverySummary(mode: keyboardDelivery.mode)
         var humanContext: HumanTypingContext?
         let fixedDelay = self.fixedDelaySeconds(for: cadence)
+        let pacing = TypingPacing.resolve(
+            requested: TypingPacing.requested,
+            isRemoteCanvas: self.typingTargetIsRemoteCanvas(targetProcessIdentifier))
+        var pacedCharacterCount = 0
 
         self.logger.debug("Processing \(actions.count) type actions with cadence: \(cadence.logDescription)")
 
@@ -661,6 +679,10 @@ public final class TypeService {
                     let modifierKeySession = targetProcessIdentifier == nil ? self.modifierKeyTypingSession() : nil
                     do {
                         for character in text {
+                            let chunkPause = pacing.pauseBeforeCharacter(afterTyped: pacedCharacterCount)
+                            if chunkPause > 0 {
+                                try await self.keystrokeSleeper(chunkPause)
+                            }
                             try await self.validateDelivery(
                                 deliveryValidator,
                                 continuationValidator: continuationValidator,
@@ -688,11 +710,13 @@ public final class TypeService {
                                     emittedUnitCount: emittedUnitCount > 0 ? emittedUnitCount : nil)
                             }
                             totalChars += 1
+                            pacedCharacterCount += 1
                             lastDeliveredActionWasKey = false
                             try await self.sleepAfterKeystroke(
                                 typedCharacter: character,
                                 cadence: cadence,
                                 fixedDelaySeconds: fixedDelay,
+                                minimumDelayMilliseconds: pacing.minimumKeyDelayMilliseconds,
                                 humanContext: &humanContext)
                         }
                         try await modifierKeySession?.finish()
@@ -731,6 +755,7 @@ public final class TypeService {
                         typedCharacter: nil,
                         cadence: cadence,
                         fixedDelaySeconds: fixedDelay,
+                        minimumDelayMilliseconds: pacing.minimumKeyDelayMilliseconds,
                         humanContext: &humanContext)
 
                 case .clear:
@@ -752,6 +777,7 @@ public final class TypeService {
                         typedCharacter: nil,
                         cadence: cadence,
                         fixedDelaySeconds: fixedDelay,
+                        minimumDelayMilliseconds: pacing.minimumKeyDelayMilliseconds,
                         humanContext: &humanContext)
                 }
             }

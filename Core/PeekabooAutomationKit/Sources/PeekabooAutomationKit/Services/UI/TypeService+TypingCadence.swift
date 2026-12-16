@@ -6,6 +6,7 @@ extension TypeService {
         typedCharacter: Character?,
         cadence: TypingCadence,
         fixedDelaySeconds: TimeInterval,
+        minimumDelayMilliseconds: Int = 0,
         humanContext: inout HumanTypingContext?) async throws
     {
         let delaySeconds: TimeInterval
@@ -19,8 +20,14 @@ extension TypeService {
             delaySeconds = humanContext?.nextDelay(after: typedCharacter) ?? 0
         }
 
-        guard delaySeconds > 0 else { return }
-        try await Task.sleep(for: .seconds(delaySeconds))
+        let cadenceNanoseconds = max(0, delaySeconds) * 1_000_000_000
+        // Huge cadences clamp to the longest wait instead of overflowing; the wait stays cancellable.
+        let clampedCadence = cadenceNanoseconds >= Double(UInt64.max)
+            ? UInt64.max
+            : UInt64(cadenceNanoseconds.rounded())
+        let delayNanoseconds = max(clampedCadence, UInt64(max(0, minimumDelayMilliseconds)) * 1_000_000)
+        guard delayNanoseconds > 0 else { return }
+        try await self.keystrokeSleeper(delayNanoseconds)
     }
 
     func fixedDelaySeconds(for cadence: TypingCadence) -> TimeInterval {

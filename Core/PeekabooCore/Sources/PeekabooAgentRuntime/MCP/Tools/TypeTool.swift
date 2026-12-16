@@ -68,6 +68,16 @@ public struct TypeTool: MCPTool, MCPWindowObservingTool {
                 description: "Optional. Typing profile: linear (default) or human."),
             "wpm": SchemaBuilder.integer(
                 description: "Optional. Human typing speed (80-220 WPM). Overrides delay when set."),
+            "chunk_size": SchemaBuilder.integer(description: """
+            Optional. Pause after every N characters. Remote-desktop windows default to 64; other apps do not chunk.
+            """),
+            "chunk_pause_ms": SchemaBuilder.integer(description: """
+            Optional. Pause between chunks in milliseconds. Remote-desktop windows default to 300.
+            """),
+            "min_key_delay_ms": SchemaBuilder.integer(description: """
+            Optional. Minimum delay after each key in milliseconds. Remote-desktop windows default to 40, because \
+            fast bursts arrive scrambled there.
+            """),
             MCPActionObservation.argumentName: MCPActionObservation.schemaProperty,
             "clear": SchemaBuilder.boolean(
                 description: "Optional. Clear before typing. Clear plus literal text can be confirmed by private " +
@@ -102,12 +112,36 @@ public struct TypeTool: MCPTool, MCPWindowObservingTool {
         self.context = context
     }
 
+    /// nil when the caller set no pacing argument, so the target's default applies.
+    static func typingPacingRequest(arguments: ToolArguments) throws -> TypingPacing.Request? {
+        let chunkSize = try arguments.validatedInt("chunk_size")
+        let chunkPause = try arguments.validatedInt("chunk_pause_ms")
+        let minimumKeyDelay = try arguments.validatedInt("min_key_delay_ms")
+        for (name, value, limit) in [
+            ("chunk_size", chunkSize, 10000),
+            ("chunk_pause_ms", chunkPause, 10000),
+            ("min_key_delay_ms", minimumKeyDelay, 1000),
+        ] {
+            if let value, !(0...limit).contains(value) {
+                throw TypeToolValidationError("\(name) must be between 0 and \(limit)")
+            }
+        }
+        guard chunkSize != nil || chunkPause != nil || minimumKeyDelay != nil else { return nil }
+        return TypingPacing.Request(
+            chunkSize: chunkSize,
+            chunkPauseMilliseconds: chunkPause,
+            minimumKeyDelayMilliseconds: minimumKeyDelay)
+    }
+
     @MainActor
     public func execute(arguments: ToolArguments) async throws -> ToolResponse {
         let mutationTracker = TypeMutationTracker()
         do {
             let request = try self.parseRequest(arguments: arguments)
-            return try await self.performType(request: request, mutationTracker: mutationTracker)
+            let pacing = try Self.typingPacingRequest(arguments: arguments)
+            return try await TypingPacing.$requested.withValue(pacing) {
+                try await self.performType(request: request, mutationTracker: mutationTracker)
+            }
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as TypeToolValidationError {
@@ -878,8 +912,7 @@ extension TypeTool {
     }
 
     private static func requireConfirmedFocus(_ outcome: DesktopActionOutcome?) throws {
-        guard let outcome, !outcome.isConfirmed else { return }
-        guard let failure = DesktopActionFailure(
+        guard let outcome, !outcome.isConfirmed, let failure = DesktopActionFailure(
             outcome: outcome,
             message: "The element focus action was not confirmed.",
             hint: "Observe the target before deciding whether to retry typing.")
@@ -996,8 +1029,7 @@ extension TypeTool {
     }
 
     private func snapshotExactWindow(_ snapshot: UISnapshot?) throws -> UIAutomationTarget.ExactWindow? {
-        guard let snapshot else { return nil }
-        guard snapshot.windowMutationIdentity != nil else { return nil }
+        guard let snapshot, snapshot.windowMutationIdentity != nil else { return nil }
         do {
             guard let exactWindow = try snapshot.targetReceipt().requireIdentity().exactWindow else {
                 throw DesktopTargetIdentityError.incompleteExactWindow
@@ -1017,7 +1049,7 @@ extension TypeTool {
         do {
             return try snapshot.targetReceipt().requireIdentity().processIdentity
         } catch DesktopTargetIdentityError.missingProcessGeneration,
-            DesktopTargetIdentityError.incompleteExactWindow
+              DesktopTargetIdentityError.incompleteExactWindow
         {
             throw TypeToolValidationError(
                 "The selected snapshot has no capture-time process-generation receipt. Capture fresh UI state.",
