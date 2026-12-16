@@ -39,9 +39,7 @@ extension ScreenCaptureService {
             let suppressor = self.overlaySuppressorOverride ?? RendererOverlaySuppressor()
             guard let suppressed = await suppressor.suppress(lease: 5) else { throw refused }
             do {
-                guard PhantomCursorEndpoint.onScreenOverlayWindowIDs(renderers: renderers)?.isEmpty == true else {
-                    throw refused
-                }
+                guard await self.overlaysLeaveScreen(renderers: renderers) else { throw refused }
                 let result = try await body()
                 await suppressor.release(suppressed)
                 return result
@@ -49,6 +47,24 @@ extension ScreenCaptureService {
                 await suppressor.release(suppressed)
                 throw error
             }
+        }
+    }
+
+    /// How long a confirmed hide may take to reach the window list.
+    nonisolated static let overlayLeaveTimeout: Duration = .milliseconds(250)
+
+    /// True once no overlay of `renderers` is on screen. A renderer confirms a hide before the window server applies
+    /// it, so the window list is read again for a short time; false when it stays or the list cannot be read.
+    nonisolated static func overlaysLeaveScreen(renderers: Set<pid_t>) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: self.overlayLeaveTimeout)
+        while true {
+            guard let onScreen = PhantomCursorEndpoint.onScreenOverlayWindowIDs(renderers: renderers) else {
+                return false
+            }
+            if onScreen.isEmpty { return true }
+            guard clock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(10))
         }
     }
 

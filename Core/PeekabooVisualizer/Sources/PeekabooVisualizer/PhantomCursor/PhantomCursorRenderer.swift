@@ -174,6 +174,9 @@ final class PhantomCursorRenderer {
             self.suppressedUntil = Date().addingTimeInterval(lease)
             self.hide()
             self.madePill?.suppress(for: lease)
+            // Send the hide to the window server now, not at the end of this run-loop turn, so the capture that
+            // reads the window list after this reply finds the overlays gone.
+            CATransaction.flush()
             reply(PhantomCursorReply(ok: true))
         case .releaseOverlays:
             self.suppressedUntil = nil

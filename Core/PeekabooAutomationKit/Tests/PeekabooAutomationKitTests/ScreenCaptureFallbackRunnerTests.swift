@@ -39,14 +39,17 @@ struct ScreenCaptureFallbackRunnerTests {
     }
 
     /// Classic cannot exclude windows: with an overlay on screen it asks every renderer to hide it for a lease,
-    /// captures only once nothing is on screen, and releases them after. A renderer that does not confirm, or an
-    /// overlay still on screen, refuses the capture.
+    /// captures only once nothing is on screen, and releases them after. A hidden overlay can stay in the window list
+    /// for a moment after its renderer confirms (the window server applies the hide a little later), so the capture
+    /// waits briefly for it to leave. A renderer that does not confirm, or an overlay that stays, refuses the capture.
     @Test(arguments: ClassicSuppressionCase.allCases)
     @MainActor
     func `classic capture suppresses overlays or refuses`(_ item: ClassicSuppressionCase) async throws {
         let suppressor = FakeOverlaySuppressor(confirms: item != .notConfirmed)
+        let lateReads = ReadCounter()
         let onScreen: @Sendable () -> Set<CGWindowID>? = {
-            suppressor.suppressed && item != .stillOnScreen ? [] : (item == .nothingOnScreen ? [] : [77])
+            if item == .leavesLate, suppressor.suppressed { return lateReads.next() <= 3 ? [77] : [] }
+            return suppressor.suppressed && item != .stillOnScreen ? [] : (item == .nothingOnScreen ? [] : [77])
         }
         let run: () async throws -> Void = {
             try await PhantomCursorEndpoint.$overlayOwnersOverride.withValue([501]) {
@@ -64,7 +67,7 @@ struct ScreenCaptureFallbackRunnerTests {
             await #expect(throws: OperationError.self) { try await run() }
         }
         #expect(suppressor.suppressCalls == (item == .nothingOnScreen ? 0 : 1))
-        #expect(suppressor.released == (item == .suppressed || item == .stillOnScreen))
+        #expect(suppressor.released == (item != .nothingOnScreen && item != .notConfirmed))
     }
 
     @Test
@@ -221,9 +224,23 @@ enum ClassicSuppressionCase: CaseIterable, Sendable {
     case suppressed
     case notConfirmed
     case stillOnScreen
+    /// Still in the window list for the first few reads after the renderer confirmed.
+    case leavesLate
 
     var captures: Bool {
-        self == .nothingOnScreen || self == .suppressed
+        self == .nothingOnScreen || self == .suppressed || self == .leavesLate
+    }
+}
+
+final class ReadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func next() -> Int {
+        self.lock.withLock {
+            self.count += 1
+            return self.count
+        }
     }
 }
 
