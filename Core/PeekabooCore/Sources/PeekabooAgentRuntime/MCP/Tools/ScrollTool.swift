@@ -35,7 +35,8 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
                 "on": SchemaBuilder.string(
                     description: "Element ID from see or inspect_ui; mutually exclusive with coords."),
                 "coords": SchemaBuilder.string(
-                    description: "Background point x,y; global display points by default. Mutually exclusive with on."),
+                    description: "Point x,y; global display points by default. Mutually exclusive with on. With " +
+                        "foreground=true the real cursor moves there for the scroll and is then put back."),
                 "coordinate_space": SchemaBuilder.string(
                     description: "Coordinate basis, matching click. Image/normalized points need coordinate_reference.",
                     enum: CaptureCoordinateSpace.allCases.map(\.rawValue)),
@@ -53,6 +54,11 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
                 "smooth": SchemaBuilder.boolean(
                     description: "Optional. Use smooth synthetic scrolling; requires foreground=true.",
                     default: false),
+                "method": SchemaBuilder.string(
+                    description: "Optional. wheel (default) or keys. keys presses Page Up/Page Down (arrows for " +
+                        "left/right) amount times in the focused window; requires foreground=true. Use it for " +
+                        "remote-desktop windows, where wheel events may not reach the remote page.",
+                    enum: ["wheel", "keys"]),
                 MCPActionObservation.argumentName: MCPActionObservation.schemaProperty,
                 "foreground": SchemaBuilder.boolean(
                     description: "Optional. Focus the target and allow global wheel events. Default: false.",
@@ -68,6 +74,12 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
     @MainActor
     public func execute(arguments: ToolArguments) async throws -> ToolResponse {
         do {
+            if let method = arguments.getString("method"), method != "wheel" {
+                guard method == "keys" else {
+                    throw ScrollToolValidationError("Invalid method '\(method)'. Use wheel or keys.")
+                }
+                return try await self.performKeyScroll(arguments: arguments)
+            }
             let request = try self.parseRequest(arguments: arguments)
             return try await self.performScroll(request: request)
         } catch let error as ScrollToolValidationError {
@@ -81,6 +93,50 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
             }
             return MCPToolResponseMetadataProjector.unknownCompletionResponse(action: "Scroll", error: error)
         }
+    }
+
+    /// Scrolls with Page Up/Page Down (or arrow keys sideways) sent to the focused window. Remote-desktop clients
+    /// forward keys when wheel events do not reach the remote page.
+    @MainActor
+    private func performKeyScroll(arguments: ToolArguments) async throws -> ToolResponse {
+        guard arguments.getBool("foreground") == true else {
+            throw ScrollToolValidationError("method=keys sends key presses to the focused window; set foreground=true.")
+        }
+        for key in ["on", "coords", "smooth"] where arguments.getValue(for: key) != nil {
+            throw ScrollToolValidationError("method=keys cannot be combined with \(key); focus the window first.")
+        }
+        guard let rawDirection = arguments.getString("direction"),
+              let direction = self.parseScrollDirection(rawDirection)
+        else { throw ScrollToolValidationError("Direction is required: up, down, left or right.") }
+        let amount = try arguments.validatedInt("amount") ?? 3
+        guard (1...50).contains(amount) else {
+            throw ScrollToolValidationError("Amount must be between 1 and 50 for method=keys.")
+        }
+        let key = switch direction {
+        case .up: "pageup"
+        case .down: "pagedown"
+        case .left: "left"
+        case .right: "right"
+        }
+        let delay = try arguments.validatedInt("delay") ?? 0
+        for index in 0..<amount {
+            if let outcomeAutomation = self.context.automation as? any UIAutomationActionOutcomeProviding {
+                _ = try await outcomeAutomation.hotkeyWithOutcome(keys: key, holdDuration: 50)
+            } else {
+                try await self.context.automation.hotkey(keys: key, holdDuration: 50)
+            }
+            if delay > 0, index < amount - 1 {
+                try await Task.sleep(for: .milliseconds(delay))
+            }
+        }
+        return ToolResponse.text(
+            "Scrolled \(rawDirection) with \(amount) \(key) key press(es) in the foreground window.",
+            meta: .object([
+                "method": .string("keys"),
+                "key": .string(key),
+                "count": .int(amount),
+                "delivery_mode": .string("foreground"),
+            ]))
     }
 
     // MARK: - Private Helpers
@@ -135,10 +191,9 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
                 }
             }
             guard let raw = rawCoordinates.stringValue,
-                  arguments.getValue(for: "on") == nil, !foreground
+                  arguments.getValue(for: "on") == nil
             else {
-                throw ScrollToolValidationError(
-                    "coords must be a string and cannot be combined with on or foreground=true.")
+                throw ScrollToolValidationError("coords must be a string and cannot be combined with on.")
             }
             let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
             guard parts.count == 2,
@@ -162,7 +217,9 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
                 throw ScrollToolValidationError("snapshot and coordinate_reference must match when both are provided.")
             }
             snapshotID = reference ?? arguments.getString("snapshot")
-            guard let snapshotID, SnapshotReference(rawValue: snapshotID) != nil else {
+            // Foreground global coordinates need no capture: the real cursor moves to the point.
+            let needsSnapshot = !foreground || space.requiresReference || snapshotID != nil
+            if needsSnapshot, snapshotID.flatMap({ SnapshotReference(rawValue: $0) }) == nil {
                 throw ScrollToolValidationError(
                     "Coordinate scroll requires an explicit capture-owned snapshot or coordinate_reference from see.",
                     refusalReason: .targetUnavailable)
@@ -180,8 +237,9 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
         guard delay >= 0 else {
             throw ScrollToolValidationError("Delay must be zero or greater")
         }
-        if point != nil, smooth || delay != 0 {
-            throw ScrollToolValidationError("Coordinate scroll supports neither smooth input nor a nonzero delay.")
+        if point != nil, !foreground, smooth || delay != 0 {
+            throw ScrollToolValidationError(
+                "Background coordinate scroll supports neither smooth input nor a nonzero delay.")
         }
         guard foreground || elementId != nil || point != nil else {
             throw ScrollToolValidationError(
@@ -208,9 +266,9 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
     @MainActor
     private func performScroll(request: ScrollToolRequest) async throws -> ToolResponse {
         let startTime = Date()
-        if request.point != nil,
+        if request.point != nil, !request.foreground,
            (self.context.automation as? any UIAutomationActionOutcomeProviding)?
-               .supportsBackgroundCoordinateScroll != true
+            .supportsBackgroundCoordinateScroll != true
         {
             throw ScrollToolValidationError(
                 "This execution host does not support background coordinate scroll; update and relaunch Peekaboo.",
@@ -334,6 +392,17 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
 
     @MainActor
     private func resolveTargetDescription(request: ScrollToolRequest) async throws -> ScrollTargetDescription {
+        if let point = request.point, request.foreground, request.snapshotId == nil {
+            return ScrollTargetDescription(
+                elementId: nil,
+                point: point,
+                description: "at \(point.x),\(point.y) (cursor moved there, then restored)",
+                appName: nil,
+                snapshotId: nil,
+                windowTitle: nil,
+                windowID: nil,
+                expectedWindow: nil)
+        }
         if let point = request.point {
             guard let snapshot = await self.getSnapshot(id: request.snapshotId),
                   let path = await snapshot.screenshotPath,
@@ -367,7 +436,7 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
                 snapshotId: snapshot.id,
                 windowTitle: snapshot.windowTitle,
                 windowID: authority.target.identity.windowID,
-                expectedWindow: authority.target)
+                expectedWindow: request.foreground ? nil : authority.target)
         }
         guard let elementId = request.elementId else {
             return ScrollTargetDescription(

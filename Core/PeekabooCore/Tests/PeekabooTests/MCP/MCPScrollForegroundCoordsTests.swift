@@ -1,0 +1,77 @@
+import Foundation
+import PeekabooAutomationKit
+import PeekabooFoundation
+import TachikomaMCP
+import Testing
+@testable import PeekabooAgentRuntime
+
+@MainActor
+@Suite(.serialized)
+struct MCPScrollForegroundCoordsTests {
+    @Test
+    func `foreground scroll accepts global coords without a snapshot`() async throws {
+        let automation = MockAutomationService(accessibilityGranted: true)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation)
+
+        let response = try await ScrollTool(context: context).execute(arguments: ToolArguments(raw: [
+            "direction": "down",
+            "amount": 2,
+            "coords": "400,300",
+            "foreground": true,
+        ]))
+
+        #expect(!response.isError)
+        let request = try #require(automation.scrollRequests.first)
+        #expect(request.point == CGPoint(x: 400, y: 300))
+        #expect(request.foreground)
+        #expect(request.expectedWindow == nil)
+    }
+
+    @Test
+    func `keys method scrolls with page keys in the foreground`() async throws {
+        let automation = HotkeyCountingAutomation(accessibilityGranted: true)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation)
+
+        let response = try await ScrollTool(context: context).execute(arguments: ToolArguments(raw: [
+            "direction": "down",
+            "amount": 3,
+            "method": "keys",
+            "foreground": true,
+        ]))
+
+        #expect(!response.isError)
+        #expect(automation.hotkeys == ["pagedown", "pagedown", "pagedown"])
+        #expect(automation.scrollRequests.isEmpty)
+    }
+
+    @Test
+    func `keys method requires foreground`() async throws {
+        let automation = HotkeyCountingAutomation(accessibilityGranted: true)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation)
+
+        let response = try await ScrollTool(context: context).execute(arguments: ToolArguments(raw: [
+            "direction": "down",
+            "amount": 1,
+            "method": "keys",
+            "on": "S1",
+        ]))
+
+        #expect(response.isError)
+        let text = response.content.compactMap { content -> String? in
+            if case let .text(text, _, _) = content { return text }
+            return nil
+        }.joined()
+        #expect(text.contains("method=keys"))
+        #expect(automation.hotkeys.isEmpty)
+    }
+}
+
+@MainActor
+final class HotkeyCountingAutomation: MockAutomationService {
+    private(set) var hotkeys: [String] = []
+
+    override func hotkey(keys: String, holdDuration: Int) async throws {
+        self.hotkeys.append(keys)
+        try await super.hotkey(keys: keys, holdDuration: holdDuration)
+    }
+}

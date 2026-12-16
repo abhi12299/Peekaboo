@@ -112,10 +112,12 @@ public struct ScrollRequest: Sendable, Codable {
                 message: "Scroll coordinates must be finite and cannot be combined with an element target.",
                 standardErrorCode: .invalidInput)
         }
-        guard !self.foreground, !self.smooth, self.delay == 0 else {
+        // Foreground coordinate scrolls move the real cursor to the point; background ones are window-routed and
+        // keep their exact-receipt contract.
+        guard self.foreground || (!self.smooth && self.delay == 0) else {
             throw DesktopActionFailure.preDispatchRefusal(
                 reason: .operationUnsupported,
-                message: "Coordinate scroll supports only background delivery without smooth or delayed input.",
+                message: "Background coordinate scroll does not support smooth or delayed input.",
                 standardErrorCode: .invalidInput)
         }
     }

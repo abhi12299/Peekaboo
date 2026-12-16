@@ -39,7 +39,7 @@ struct ScrollServiceTargetResolutionTests {
 
     @Test
     @MainActor
-    func `invalid coordinate scroll shapes refuse before preparation or input`() async throws {
+    func `invalid coordinate scroll shapes refuse before preparation or input`() async {
         let action = ScrollRecordingActionInputDriver()
         let synthetic = ScrollRecordingSyntheticInputDriver()
         var preparations = 0
@@ -48,7 +48,6 @@ struct ScrollServiceTargetResolutionTests {
         for request in [
             ScrollRequest(direction: .down, amount: 1, target: "S1", point: point),
             ScrollRequest(direction: .down, amount: 1, point: CGPoint(x: CGFloat.nan, y: 1)),
-            ScrollRequest(direction: .down, amount: 1, point: point, foreground: true),
             ScrollRequest(direction: .down, amount: 1, point: point, smooth: true),
             ScrollRequest(direction: .down, amount: 1, point: point, delay: 1),
         ] {
@@ -162,6 +161,33 @@ struct ScrollServiceTargetResolutionTests {
         }
     }
 
+    /// The driver converts at 10 units per wheel line and rounds toward zero, so a tick under 10 is a no-op.
+    @Test
+    @MainActor
+    func `smooth scroll ticks each move at least one wheel line and match a regular scroll in total`()
+        async throws
+    {
+        let regularDriver = ScrollRecordingSyntheticInputDriver()
+        let smoothDriver = ScrollRecordingSyntheticInputDriver()
+
+        _ = try await ScrollService(syntheticInputDriver: regularDriver).scroll(ScrollRequest(
+            direction: .down, amount: 3, foreground: true))
+        _ = try await ScrollService(syntheticInputDriver: smoothDriver).scroll(ScrollRequest(
+            direction: .down, amount: 3, smooth: true, foreground: true))
+
+        func deltas(_ driver: ScrollRecordingSyntheticInputDriver) -> [Double] {
+            driver.events.compactMap { event in
+                if case let .scroll(_, deltaY, _) = event { return deltaY }
+                return nil
+            }
+        }
+        let smoothDeltas = deltas(smoothDriver)
+        #expect(!smoothDeltas.isEmpty)
+        #expect(smoothDeltas.allSatisfy { abs($0) >= 10 })
+        #expect(smoothDeltas.reduce(0, +) == deltas(regularDriver).reduce(0, +))
+        #expect(smoothDeltas.count > deltas(regularDriver).count)
+    }
+
     @Test
     @MainActor
     func `foreground synthetic scroll reports exact emitted tick count`() async throws {
@@ -183,7 +209,8 @@ struct ScrollServiceTargetResolutionTests {
             foreground: true))
 
         #expect(regular.outcome.dispatchState.unitCount?.rawValue == 3)
-        #expect(smooth.outcome.dispatchState.unitCount?.rawValue == 30)
+        // Smooth scrolls send one wheel line per tick: 5 ticks per amount.
+        #expect(smooth.outcome.dispatchState.unitCount?.rawValue == 15)
         #expect(zero.outcome.state == .confirmedNoChange)
         #expect(zero.outcome.dispatchState == .none)
         #expect(synthetic.events.filter {
@@ -192,7 +219,7 @@ struct ScrollServiceTargetResolutionTests {
             } else {
                 false
             }
-        }.count == 33)
+        }.count == 18)
     }
 
     @Test

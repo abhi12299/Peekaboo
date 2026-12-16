@@ -121,7 +121,7 @@ public final class ScrollService {
         } else {
             guard let snapshotID = request.snapshotId,
                   request.point != nil || request.target?.trimmingCharacters(in: .whitespacesAndNewlines)
-                      .isEmpty == false
+                    .isEmpty == false
             else {
                 throw PeekabooError.snapshotStale(
                     "background scroll requires a target from a fresh exact-window snapshot")
@@ -232,10 +232,10 @@ public final class ScrollService {
                             }
                         }
                         guard let point = Self.windowRoutedWheelPoint(
-                                  request: request,
-                                  detectedElement: preparedDetectedElement,
-                                  coordinateTarget: preparedCoordinateTarget,
-                                  screenshotPath: detectionResult.screenshotPath)
+                            request: request,
+                            detectedElement: preparedDetectedElement,
+                            coordinateTarget: preparedCoordinateTarget,
+                            screenshotPath: detectionResult.screenshotPath)
                         else {
                             throw error
                         }
@@ -552,6 +552,9 @@ public final class ScrollService {
     }
 
     private func performSyntheticScroll(_ request: ScrollRequest) async throws -> Int {
+        if request.foreground, let point = request.point {
+            return try await self.performForegroundPointScroll(request, at: point)
+        }
         let scrollPoint = try await self.resolveScrollPoint(request)
         let (deltaX, deltaY) = self.getScrollDeltas(for: request.direction)
         let context = ScrollExecutionContext(
@@ -562,6 +565,29 @@ public final class ScrollService {
             delay: request.delay)
 
         return try await self.performScroll(context)
+    }
+
+    /// Wheel events go to the window under the real cursor: move it to the point, scroll, then put it back
+    /// unless someone moved it in the meantime.
+    private func performForegroundPointScroll(_ request: ScrollRequest, at point: CGPoint) async throws -> Int {
+        let original = self.syntheticInputDriver.currentLocation()
+        let activityToken = self.syntheticInputDriver.sharedInputActivityToken()
+        try await self.moveMouseToPoint(point)
+        defer {
+            if let original {
+                _ = try? self.syntheticInputDriver.restoreCursorIfOwned(
+                    original: original,
+                    lastWritten: point,
+                    activityToken: activityToken)
+            }
+        }
+        let (deltaX, deltaY) = self.getScrollDeltas(for: request.direction)
+        return try await self.performScroll(ScrollExecutionContext(
+            startingPoint: point,
+            deltas: (deltaX, deltaY),
+            amount: request.amount,
+            smooth: request.smooth,
+            delay: request.delay))
     }
 
     private func bundleIdentifier(snapshotId: String?) async -> String? {
@@ -642,9 +668,12 @@ public final class ScrollService {
             at: context.startingPoint)
     }
 
+    /// Ticks multiply the direction delta (5). The driver converts at 10 per wheel line and rounds toward zero,
+    /// so a smooth tick must carry at least 10: smooth scrolls send one line per tick, the same total as a regular
+    /// scroll of the same amount, in smaller steps.
     private func tickConfiguration(amount: Int, smooth: Bool) -> (count: Int, size: Int) {
         if smooth {
-            return (amount * 10, 1)
+            return (amount * 5, 2)
         }
 
         return (amount, 10)
