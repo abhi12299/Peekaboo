@@ -69,6 +69,42 @@ struct MCPTypeOCRVerifyTests {
         #expect(automation.typeActionsCallCount == 1)
     }
 
+    /// The current line must be a prompt (or nothing) followed by exactly the typed text: no other command in
+    /// front, no missing space between words. A caret glyph after the text is allowed.
+    @Test(arguments: [
+        (["PS C:\\> echo one"], "echo one", true),
+        (["C:\\>echo one"], "echo one", true),
+        (["echo one"], "echo one", true),
+        (["user@vdi:~$ echo one_"], "echo one", true),
+        (["PS C:\\> echo one█"], "echo one", true),
+        (["PS C:\\> echo py", "pi"], "echo pypi", true),
+        (["printf two && echo one"], "echo one", false),
+        (["PS C:\\> echo onetwo"], "echo one two", false),
+        (["PS C:\\> echo one done"], "echo one", false),
+    ])
+    func `the current line must be a prompt and exactly the typed text`(
+        lines: [String],
+        expected: String,
+        matches: Bool)
+    {
+        #expect(MCPScreenRegionProbe.currentLineEnds(with: expected, lines: lines) == matches)
+    }
+
+    /// Vision boxes on one text line can differ in height; they still form one row, read left to right.
+    @Test
+    func `boxes on one line are read left to right whatever their heights`() {
+        let observations = [
+            OCRTextObservation(text: "b", confidence: 1, boundingBox: CGRect(x: 0.9, y: 0.4, width: 0.05, height: 0.2)),
+            OCRTextObservation(
+                text: "c",
+                confidence: 1,
+                boundingBox: CGRect(x: 0.1, y: 0.44, width: 0.05, height: 0.02)),
+            OCRTextObservation(text: "a", confidence: 1, boundingBox: CGRect(x: 0.1, y: 0.8, width: 0.5, height: 0.1)),
+        ]
+
+        #expect(MCPScreenRegionProbe.readingOrder(observations) == ["a", "c", "b"])
+    }
+
     @Test
     func `ocr verify needs a region`() async throws {
         let automation = PacingRecordingTypeAutomation(accessibilityGranted: true)

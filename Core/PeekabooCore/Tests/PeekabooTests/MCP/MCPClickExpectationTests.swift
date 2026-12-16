@@ -88,12 +88,14 @@ extension MCPClickExpectationTests {
                 windowInfo: window))
         try await MCPToolTestHelpers.publishSnapshotMetadata(snapshot, in: context)
 
-        let response = try await ClickTool(context: context).execute(arguments: ToolArguments(raw: [
-            "coords": "600,300",
-            "foreground": true,
-            "snapshot": snapshot.id,
-            "expect_unchanged": true,
-        ]))
+        let response = try await DragWindowChrome.$liveWindowsOverride.withValue(Self.targetWindowOnTop) {
+            try await ClickTool(context: context).execute(arguments: ToolArguments(raw: [
+                "coords": "600,300",
+                "foreground": true,
+                "snapshot": snapshot.id,
+                "expect_unchanged": true,
+            ]))
+        }
 
         #expect(response.isError == moved)
         #expect(automation.clickCalls.count == (moved ? 0 : 1))
@@ -206,4 +208,134 @@ extension MCPClickExpectationTests {
         #expect(automation.clickCalls.count == 1)
         #expect(response.meta?.objectValue?["crop_error"] != nil)
     }
+
+    static let targetWindowOnTop = [
+        DragWindowChrome.LiveWindow(windowID: 42, frame: CGRect(x: 100, y: 50, width: 1000, height: 500)),
+    ]
+
+    /// A snapshot as `see` stores it: `imageSize` pixels of `logical` (the window, or an ROI of it).
+    func unchangedFixture(
+        snapshotImage: Data,
+        imageSize: CGSize,
+        viewport: CaptureViewport?,
+        now: Data) async throws -> UnchangedFixture
+    {
+        let automation = MockAutomationService(accessibilityGranted: true)
+        let capture = SequencedAreaCaptureService([now])
+        let bounds = CGRect(x: 100, y: 50, width: 1000, height: 500)
+        let info = ServiceWindowInfo(
+            windowID: 42, title: "VDI", bounds: bounds, index: 0,
+            mutationIdentity: WindowMutationIdentity(
+                windowID: 42, ownerProcessIdentifier: 111, ownerProcessStartIdentity: 7, capturedBounds: bounds))
+        let context = await MCPToolTestHelpers.makeContext(
+            automation: automation,
+            screenCapture: capture,
+            windows: PointerPolicyWindowService(window: info),
+            snapshots: InMemorySnapshotManager())
+        let snapshot = try await MCPToolTestHelpers.createSnapshot(in: context)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("expect-unchanged-\(UUID()).png")
+        try snapshotImage.write(to: path)
+        await snapshot.setScreenshot(
+            path: path.path,
+            metadata: CaptureMetadata(
+                size: imageSize,
+                mode: .window,
+                applicationInfo: ServiceApplicationInfo(
+                    processIdentifier: 111, processStartIdentity: 7, bundleIdentifier: "com.example.vdi", name: "VDI"),
+                windowInfo: info,
+                viewport: viewport))
+        try await MCPToolTestHelpers.publishSnapshotMetadata(snapshot, in: context)
+        return await UnchangedFixture(
+            context: context, automation: automation, capture: capture, snapshotID: snapshot.id, path: path)
+    }
+
+    /// see with roi stores only the ROI; "now" is the whole window, so it must be cut with the window frame.
+    @Test
+    func `expect unchanged maps an roi snapshot against the whole window`() async throws {
+        let viewport = CaptureViewport(
+            sourceLogicalBounds: CGRect(x: 100, y: 50, width: 1000, height: 500),
+            requestedWindowRelativeBounds: CGRect(x: 200, y: 100, width: 400, height: 200),
+            deliveredWindowRelativeBounds: CGRect(x: 200, y: 100, width: 400, height: 200),
+            logicalBounds: CGRect(x: 300, y: 150, width: 400, height: 200),
+            sourceImageSize: CGSize(width: 2000, height: 1000))
+        // Snapshot: 2x ROI image, target block at ROI points (280,140,40,20). Now: 1x window, same block at
+        // window points (480,240,40,20).
+        let fixture = try await self.unchangedFixture(
+            snapshotImage: RegionTestImages.png(
+                width: 800, height: 400, block: CGRect(x: 560, y: 280, width: 80, height: 40)),
+            imageSize: CGSize(width: 800, height: 400),
+            viewport: viewport,
+            now: RegionTestImages.png(width: 1000, height: 500, block: CGRect(x: 480, y: 240, width: 40, height: 20)))
+        defer { try? FileManager.default.removeItem(at: fixture.path) }
+
+        let response = try await DragWindowChrome.$liveWindowsOverride.withValue(Self.targetWindowOnTop) {
+            try await ClickTool(context: fixture.context).execute(arguments: ToolArguments(raw: [
+                "coords": "600,300",
+                "foreground": true,
+                "snapshot": fixture.snapshotID,
+                "expect_unchanged": true,
+            ]))
+        }
+
+        #expect(!response.isError)
+        #expect(fixture.automation.clickCalls.count == 1)
+    }
+
+    /// "Now" is captured at the snapshot's scale, so both sides go through the same rasterization.
+    @Test
+    func `expect unchanged captures now at the snapshot scale`() async throws {
+        let fixture = try await self.unchangedFixture(
+            snapshotImage: RegionTestImages.png(width: 1000, height: 500),
+            imageSize: CGSize(width: 1000, height: 500),
+            viewport: nil,
+            now: RegionTestImages.png(width: 1000, height: 500))
+        defer { try? FileManager.default.removeItem(at: fixture.path) }
+
+        _ = try await DragWindowChrome.$liveWindowsOverride.withValue(Self.targetWindowOnTop) {
+            try await ClickTool(context: fixture.context).execute(arguments: ToolArguments(raw: [
+                "coords": "600,300",
+                "foreground": true,
+                "snapshot": fixture.snapshotID,
+                "expect_unchanged": true,
+            ]))
+        }
+
+        #expect(fixture.capture.capturedWindowScales == [.logical1x])
+    }
+
+    /// A foreground click goes to whatever is on top at the point. If another window covers the target, the
+    /// window capture still looks unchanged, so the click is refused.
+    @Test
+    func `expect unchanged refuses a foreground click on a covered target`() async throws {
+        let fixture = try await self.unchangedFixture(
+            snapshotImage: RegionTestImages.png(width: 1000, height: 500),
+            imageSize: CGSize(width: 1000, height: 500),
+            viewport: nil,
+            now: RegionTestImages.png(width: 1000, height: 500))
+        defer { try? FileManager.default.removeItem(at: fixture.path) }
+        let windows = [
+            DragWindowChrome.LiveWindow(windowID: 99, frame: CGRect(x: 500, y: 200, width: 300, height: 300)),
+            DragWindowChrome.LiveWindow(windowID: 42, frame: CGRect(x: 100, y: 50, width: 1000, height: 500)),
+        ]
+
+        let response = try await DragWindowChrome.$liveWindowsOverride.withValue(windows) {
+            try await ClickTool(context: fixture.context).execute(arguments: ToolArguments(raw: [
+                "coords": "600,300",
+                "foreground": true,
+                "snapshot": fixture.snapshotID,
+                "expect_unchanged": true,
+            ]))
+        }
+
+        #expect(response.isError)
+        #expect(fixture.automation.clickCalls.isEmpty)
+    }
+}
+
+struct UnchangedFixture {
+    let context: MCPToolContext
+    let automation: MockAutomationService
+    let capture: SequencedAreaCaptureService
+    let snapshotID: String
+    let path: URL
 }

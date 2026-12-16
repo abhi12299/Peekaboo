@@ -14,7 +14,9 @@ enum MCPRegionArgument {
         let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
             .map { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         guard parts.count == 4, let x = parts[0], let y = parts[1], let width = parts[2], let height = parts[3],
-              [x, y, width, height].allSatisfy(\.isFinite), width > 0, height > 0, width * height <= 4_000_000
+              [x, y, width, height].allSatisfy(\.isFinite), width > 0, height > 0, width * height <= 4_000_000,
+              // Display coordinates stay well inside this; it also keeps every later Int conversion safe.
+              [x, y, x + width, y + height].allSatisfy({ abs($0) <= 100_000 })
         else {
             throw MCPRegionArgumentError(
                 message: "\(name) must be x,y,width,height in global display points with a positive size.")
@@ -81,21 +83,28 @@ struct MCPScreenRegionProbe {
         try await self.lines(rect).joined(separator: "\n")
     }
 
-    /// Vision boxes are normalized with the origin at the bottom left.
+    /// Vision boxes are normalized with the origin at the bottom left. Boxes are grouped into rows (a box whose
+    /// middle lies within half a line height of the row's first box joins it), rows go top to bottom, and each
+    /// row reads left to right. Both sorts use plain keys, so the order is well defined.
     nonisolated static func readingOrder(_ observations: [OCRTextObservation]) -> [String] {
-        observations.sorted { lhs, rhs in
-            if abs(lhs.boundingBox.midY - rhs.boundingBox.midY) > min(lhs.boundingBox.height, rhs.boundingBox.height) /
-                2
+        let byHeight = observations.sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+        var rows: [[OCRTextObservation]] = []
+        for observation in byHeight {
+            if let first = rows.last?.first,
+               abs(first.boundingBox.midY - observation.boundingBox.midY) <=
+               max(first.boundingBox.height, observation.boundingBox.height) / 2
             {
-                return lhs.boundingBox.midY > rhs.boundingBox.midY
+                rows[rows.count - 1].append(observation)
+            } else {
+                rows.append([observation])
             }
-            return lhs.boundingBox.minX < rhs.boundingBox.minX
-        }.map(\.text)
+        }
+        return rows.flatMap { row in row.sorted { $0.boundingBox.minX < $1.boundingBox.minX }.map(\.text) }
     }
 
     /// A capture of the exact window (never what covers it), decoded.
-    func windowImage(_ windowID: CGWindowID) async throws -> CGImage {
-        let data = try await self.screenCapture.captureWindow(windowID: windowID, visualizerMode: .none, scale: .native)
+    func windowImage(_ windowID: CGWindowID, scale: CaptureScalePreference = .native) async throws -> CGImage {
+        let data = try await self.screenCapture.captureWindow(windowID: windowID, visualizerMode: .none, scale: scale)
             .imageData
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
@@ -162,8 +171,9 @@ struct MCPScreenRegionProbe {
         guard !response.isError else { return response }
         var after: PixelFingerprint?
         if before != nil {
-            try? await Task.sleep(for: self.settle)
-            after = try? await self.fingerprint(region)
+            // Cancellation stops here: an after capture on a screen that has not redrawn proves nothing.
+            try await Task.sleep(for: self.settle)
+            after = try await self.bestEffortFingerprint(region)
         }
         var meta = response.meta?.objectValue ?? [:]
         if let before, let after {
@@ -186,7 +196,7 @@ struct MCPScreenRegionProbe {
     {
         let response = try await action()
         guard !response.isError else { return response }
-        try? await Task.sleep(for: self.settle)
+        try await Task.sleep(for: self.settle)
         var meta = response.meta?.objectValue ?? [:]
         let observedLines: [String]
         do {
@@ -219,19 +229,48 @@ struct MCPScreenRegionProbe {
             meta: .object(meta))
     }
 
-    /// True when the last lines, joined (a terminal may wrap a long line), end with `expected`. Whitespace is
-    /// ignored on both sides, because OCR spacing and wrapping differ; a prompt before the text is allowed, but
-    /// nothing after it, and an older matching line above a different current line does not count.
+    /// Characters a console draws as its caret, which OCR may read after the typed text.
+    nonisolated static let caretGlyphs: Set<Character> = ["_", "|", "▌", "█", "▏"]
+    /// Last characters of common shell prompts (PowerShell, cmd, bash, zsh, fish, Python).
+    nonisolated static let promptEnds: Set<Character> = [">", "$", "#", "%", "❯", "➜", ":", "]", ")", "»"]
+
+    /// True when the current line is a prompt (or nothing) followed by exactly the typed text, so another command
+    /// in front or a missing space between words does not count. On one line whitespace runs collapse to one
+    /// space, so word boundaries matter. A terminal may wrap a long line: then the last lines join without
+    /// whitespace, and an older matching line above a different current line does not count. One caret glyph
+    /// after the text is allowed.
     nonisolated static func currentLineEnds(with expected: String, lines: [String]) -> Bool {
-        let target = Self.withoutWhitespace(expected)
+        let target = Self.collapsedWhitespace(expected)
         guard !target.isEmpty else { return false }
-        var joined = ""
-        for line in lines.reversed() {
+        let current = lines.map(Self.collapsedWhitespace).filter { !$0.isEmpty }
+        guard let last = current.last else { return false }
+        var candidates = [last]
+        if let glyph = last.last, Self.caretGlyphs.contains(glyph), target.last != glyph {
+            candidates.append(Self.collapsedWhitespace(String(last.dropLast())))
+        }
+        for line in candidates where line.hasSuffix(target) {
+            if Self.isPrompt(String(line.dropLast(target.count))) { return true }
+        }
+        // A wrapped line: join the last lines from the bottom while they still form the end of the text.
+        let tight = Self.withoutWhitespace(target)
+        var joined = Self.withoutWhitespace(candidates.last ?? last)
+        guard tight.hasSuffix(joined) else { return false }
+        for line in current.dropLast().reversed() {
             joined = Self.withoutWhitespace(line) + joined
-            if joined.hasSuffix(target) { return true }
-            if !target.hasSuffix(joined) { return false }
+            if joined.hasSuffix(tight) { return Self.isPrompt(String(joined.dropLast(tight.count))) }
+            if !tight.hasSuffix(joined) { return false }
         }
         return false
+    }
+
+    nonisolated static func isPrompt(_ prefix: String) -> Bool {
+        let trimmed = prefix.trimmingCharacters(in: .whitespaces)
+        guard let last = trimmed.last else { return true }
+        return Self.promptEnds.contains(last)
+    }
+
+    nonisolated static func collapsedWhitespace(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     nonisolated static func withoutWhitespace(_ text: String) -> String {

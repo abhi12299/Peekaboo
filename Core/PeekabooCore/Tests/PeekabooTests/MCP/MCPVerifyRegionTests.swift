@@ -215,6 +215,61 @@ struct MCPVerifyRegionTests {
         #expect((ocr.timeouts.first ?? 99) <= 0.1)
     }
 
+    /// timeout_ms bounds the whole call, a stalled capture included.
+    @Test
+    func `a capture that outlasts the deadline still ends the call on time`() async throws {
+        let capture = SequencedAreaCaptureService([Self.windowImage()])
+        capture.windowCaptureDelay = .seconds(5)
+        let started = ContinuousClock.now
+
+        let response = try await self.tool(capture: capture).execute(arguments: ToolArguments(raw: [
+            "pid": 4242, "window_id": 77, "timeout_ms": 200, "predicates": [Self.textPredicate],
+        ]))
+
+        #expect(response.meta?.objectValue?["status"] == .string("unsatisfied"))
+        #expect(started.duration(to: .now) < .seconds(2))
+    }
+
+    /// Without a process generation the owner cannot be pinned.
+    @Test
+    func `an owner without a process generation is unknown`() async throws {
+        let capture = SequencedAreaCaptureService([Self.windowImage()])
+
+        let response = try await self.tool(capture: capture, startIdentity: { _ in nil })
+            .execute(arguments: ToolArguments(raw: [
+                "pid": 4242, "window_id": 77, "timeout_ms": 1000, "predicates": [Self.textPredicate],
+            ]))
+
+        #expect(response.meta?.objectValue?["status"] == .string("unknown"))
+        #expect(capture.capturedWindowIDs.isEmpty)
+    }
+
+    /// A window that moves or resizes while it is captured gives a frame mapped with the wrong size: that sample
+    /// does not count.
+    @Test
+    func `a sample taken while the window changed does not count`() async throws {
+        let capture = SequencedAreaCaptureService([Self.windowImage()])
+        let lookups = LookupCounter()
+        let resized = SystemWindowIdentity(
+            windowID: 77, ownerProcessIdentifier: 4242, title: "VDI",
+            bounds: CGRect(x: 100, y: 50, width: 900, height: 600),
+            layer: 0, alpha: 1, isOnScreen: true, sharingState: nil)
+        let context = await MCPToolTestHelpers.makeContext(screenCapture: capture)
+        let tool = VerifyStateTool(
+            context: context,
+            processStartIdentityProvider: { _ in 1 },
+            windowIdentityProvider: { _ in lookups.next() == 0 ? Self.window : resized })
+
+        let response = try await MCPScreenRegionProbe.$ocrRecognizer.withValue(QueuedOCR(["Done"])) {
+            try await tool.execute(arguments: ToolArguments(raw: [
+                "pid": 4242, "window_id": 77, "timeout_ms": 5000, "predicates": [Self.textPredicate],
+            ]))
+        }
+
+        #expect(response.meta?.objectValue?["status"] == .string("satisfied"))
+        #expect(response.meta?.objectValue?["sample_count"] == .int(2))
+    }
+
     private func verify(
         capture: SequencedAreaCaptureService,
         timeoutMilliseconds: Int,
@@ -262,5 +317,17 @@ final class QueuedOCR: OCRRecognizing, @unchecked Sendable {
                 boundingBox: CGRect(x: 0, y: 1 - CGFloat(index + 1) * height, width: 1, height: height))
         }
         return OCRTextResult(observations: observations.reversed(), imageSize: CGSize(width: 300, height: 40))
+    }
+}
+
+final class LookupCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func next() -> Int {
+        self.lock.withLock {
+            defer { self.count += 1 }
+            return self.count
+        }
     }
 }

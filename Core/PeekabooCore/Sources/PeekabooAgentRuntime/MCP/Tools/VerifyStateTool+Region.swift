@@ -143,6 +143,36 @@ extension VerifyStateTool {
     /// the stable pixels, and a window partly off the display still works. The owner process is pinned across
     /// samples, and a sample that ends after the deadline does not count.
     func verifyRegions(_ request: VerifyRegionRequest) async throws -> ToolResponse {
+        let progress = RegionPollProgress()
+        let startedAt = ContinuousClock.now
+        do {
+            // timeout_ms bounds the whole call, including a capture, OCR or app lookup that stalls.
+            // The runner works in a detached task, which does not inherit task-local values.
+            let recognizer = MCPScreenRegionProbe.ocrRecognizer
+            return try await VerifyStateDeadlineRunner.run(seconds: Double(request.timeoutMilliseconds) / 1000) {
+                try await MCPScreenRegionProbe.$ocrRecognizer.withValue(recognizer) {
+                    try await self.verifyRegionsWithinDeadline(request, progress: progress)
+                }
+            }
+        } catch VerifyStateDeadlineError.timedOut {
+            let samples = await progress.sampleCount
+            let elapsed = startedAt.duration(to: .now).components
+            return ToolResponse.text(
+                "Region predicates not satisfied within \(request.timeoutMilliseconds) ms (\(samples) samples).",
+                meta: .object([
+                    "status": .string(VerifyStateStatus.unsatisfied.rawValue),
+                    "sample_count": .int(samples),
+                    "elapsed_ms": .int(Int(elapsed.seconds) * 1000 +
+                        Int(elapsed.attoseconds / 1_000_000_000_000_000)),
+                    "window_id": .int(Int(request.windowID)),
+                ]))
+        }
+    }
+
+    private func verifyRegionsWithinDeadline(
+        _ request: VerifyRegionRequest,
+        progress: RegionPollProgress) async throws -> ToolResponse
+    {
         let clock = ContinuousClock()
         let startedAt = clock.now
         let deadline = startedAt.advanced(by: .milliseconds(request.timeoutMilliseconds))
@@ -175,16 +205,33 @@ extension VerifyStateTool {
             return ToolResponse.text(message, meta: .object(meta))
         }
 
+        // OCR that fails at the deadline (it got only the time left) means time ran out, not unknown state.
+        func unreadable() -> ToolResponse {
+            if remainingSeconds() <= 0.25 {
+                return response(
+                    .unsatisfied,
+                    "Region predicates not satisfied within \(request.timeoutMilliseconds) ms " +
+                        "(\(sampleCount) samples).")
+            }
+            return response(.unknown, "The region could not be read.")
+        }
+
         let pid: pid_t
         switch request.owner {
         case let .pid(value):
             pid = value
         case let .app(identifier):
-            guard let application = try? await self.context.applications.findApplication(identifier: identifier)
-            else { return response(.unknown, "App \(identifier) is not running; region state is unknown.") }
-            pid = application.processIdentifier
+            do {
+                pid = try await self.context.applications.findApplication(identifier: identifier).processIdentifier
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return response(.unknown, "App \(identifier) is not running; region state is unknown.")
+            }
         }
-        let pinnedGeneration = self.processStartIdentityProvider(pid)
+        guard let pinnedGeneration = self.processStartIdentityProvider(pid) else {
+            return response(.unknown, "Process \(pid) has no readable generation; region state is unknown.")
+        }
 
         while true {
             try Task.checkCancellation()
@@ -214,6 +261,7 @@ extension VerifyStateTool {
                         "(\(Int(windowSize.width))x\(Int(windowSize.height)) pt).")
             }
             sampleCount += 1
+            await progress.record(sampleCount)
             let image: CGImage
             do {
                 image = try await probe.windowImage(request.windowID)
@@ -224,6 +272,16 @@ extension VerifyStateTool {
                     .unknown,
                     "Window \(request.windowID) could not be captured: \(error.localizedDescription)")
             }
+            // The roi is mapped with the size read before the capture: a window that moved, resized or changed
+            // owner meanwhile gives a frame that does not count.
+            guard let after = self.windowIdentityProvider(request.windowID),
+                  after.bounds == window.bounds, after.ownerProcessIdentifier == pid,
+                  self.processStartIdentityProvider(pid) == pinnedGeneration
+            else {
+                previous.removeAll()
+                identicalRuns.removeAll()
+                continue
+            }
             var allSatisfied = true
             for (index, predicate) in request.predicates.enumerated() {
                 guard let region = MCPScreenRegionProbe.crop(image, windowSize: windowSize, roi: predicate.roi) else {
@@ -232,12 +290,12 @@ extension VerifyStateTool {
                 switch predicate {
                 case let .text(_, contains):
                     guard let text = try await self.regionText(region, probe: probe, seconds: remainingSeconds())
-                    else { return response(.unknown, "The region could not be read.") }
+                    else { return unreadable() }
                     observedText[index] = String(text.prefix(500))
                     allSatisfied = allSatisfied && text.contains(contains)
                 case let .pattern(_, regex, _):
                     guard let text = try await self.regionText(region, probe: probe, seconds: remainingSeconds())
-                    else { return response(.unknown, "The region could not be read.") }
+                    else { return unreadable() }
                     observedText[index] = String(text.prefix(500))
                     let range = NSRange(text.startIndex..., in: text)
                     allSatisfied = allSatisfied && regex.firstMatch(in: text, range: range) != nil
@@ -260,7 +318,7 @@ extension VerifyStateTool {
             }
             let remaining = remainingSeconds()
             guard remaining > 0 else { continue }
-            try await Task.sleep(for: min(VerifyRegionRequest.pollInterval, .milliseconds(Int(remaining * 1000))))
+            try await Task.sleep(for: min(VerifyRegionRequest.pollInterval, .seconds(remaining)))
         }
     }
 
@@ -274,5 +332,14 @@ extension VerifyStateTool {
         } catch {
             return nil
         }
+    }
+}
+
+/// Samples taken so far, readable after the hard deadline ends the poll.
+actor RegionPollProgress {
+    private(set) var sampleCount = 0
+
+    func record(_ count: Int) {
+        self.sampleCount = count
     }
 }

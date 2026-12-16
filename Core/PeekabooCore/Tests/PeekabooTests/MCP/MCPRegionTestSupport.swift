@@ -11,8 +11,13 @@ final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
     private var queued: [Data]
     private(set) var capturedAreas: [CGRect] = []
     private(set) var capturedWindowIDs: [CGWindowID] = []
+    private(set) var capturedWindowScales: [CaptureScalePreference] = []
     /// Zero-based indices of area captures that throw, as a capture off the display does.
     var failingCaptures: Set<Int> = []
+    /// Cancels the calling task during this zero-based capture, as a client that gives up would.
+    var cancellingCapture: Int?
+    /// Makes each window capture take this long, like a stalled capture.
+    var windowCaptureDelay: Duration?
 
     init(_ images: [Data]) {
         self.queued = images
@@ -24,6 +29,9 @@ final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
         scale _: CaptureScalePreference) async throws -> CaptureResult
     {
         self.capturedAreas.append(rect)
+        if self.cancellingCapture == self.capturedAreas.count - 1 {
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
         if self.failingCaptures.contains(self.capturedAreas.count - 1) {
             throw PeekabooError.invalidInput("The capture area is not within any display bounds")
         }
@@ -52,9 +60,11 @@ final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
     func captureWindow(
         windowID: CGWindowID,
         visualizerMode _: CaptureVisualizerMode,
-        scale _: CaptureScalePreference) async throws -> CaptureResult
+        scale: CaptureScalePreference) async throws -> CaptureResult
     {
         self.capturedWindowIDs.append(windowID)
+        self.capturedWindowScales.append(scale)
+        if let windowCaptureDelay { try await Task.sleep(for: windowCaptureDelay) }
         let image = self.queued.count > 1 ? self.queued.removeFirst() : self.queued.first ?? Data()
         return CaptureResult(imageData: image, metadata: CaptureMetadata(size: .zero, mode: .window))
     }

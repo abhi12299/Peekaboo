@@ -151,7 +151,10 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
                 at: resolution.location,
                 within: resolution.expectedWindowBounds)
             if arguments.getBool("expect_unchanged") == true {
-                try await self.checkUnchangedSinceSnapshot(at: resolution.location, snapshotId: resolution.snapshotId)
+                try await self.checkUnchangedSinceSnapshot(
+                    at: resolution.location,
+                    snapshotId: resolution.snapshotId,
+                    sharedPointer: request.deliveryMode != .background)
             }
             snapshotIdToInvalidate = resolution.snapshotIdToInvalidate
             waitedSnapshotID = resolution.queryWait == nil ? nil : resolution.snapshotId
@@ -314,7 +317,11 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
     /// changed. "Now" is a fresh capture of the snapshot's window (its own pipeline, so nothing on top counts),
     /// or of the screen area for a capture without a window.
     @MainActor
-    private func checkUnchangedSinceSnapshot(at point: CGPoint, snapshotId: String?) async throws {
+    private func checkUnchangedSinceSnapshot(
+        at point: CGPoint,
+        snapshotId: String?,
+        sharedPointer: Bool) async throws
+    {
         let unavailable = ClickToolError(
             "expect_unchanged needs a pixel-backed snapshot from see that contains the target (pass snapshot). " +
                 "Nothing was clicked.",
@@ -325,8 +332,8 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
               let authority = try? await snapshot.coordinateAuthority(),
               let bounds = authority.context.logicalBounds
         else { throw unavailable }
-        // A later see may write the same path: the file must still be the snapshot's own capture.
-        guard let digest = await snapshot.screenshotDigest, UISnapshot.digest(ofFileAt: path) == digest else {
+        // A later see may write the same path: the bytes compared below must be the snapshot's own capture.
+        guard let digest = await snapshot.screenshotDigest, UISnapshot.digest(of: screenshot) == digest else {
             throw ClickToolError(
                 "The image of snapshot \(snapshot.id) was overwritten since it was taken. Nothing was clicked; " +
                     "observe the window again before retrying.",
@@ -347,9 +354,24 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
             if metadata?.mode == .window, let windowID = metadata?.windowInfo?.windowID,
                let id = CGWindowID(exactly: windowID)
             {
-                let image = try await probe.windowImage(id)
-                let roi = region.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
-                now = MCPScreenRegionProbe.crop(image, windowSize: bounds.size, roi: roi)
+                // A foreground click lands on whatever is on top at the point; a window capture cannot see a
+                // window that covers the target, so the target window must be the front one there.
+                if sharedPointer {
+                    let front = DragWindowChrome.liveWindows().first { $0.frame.contains(point) }
+                    if let front, front.windowID != windowID {
+                        throw ClickToolError(
+                            "Another window covers the target at (\(Int(point.x)), \(Int(point.y))). Nothing was " +
+                                "clicked; bring the window to the front or observe again.",
+                            refusalReason: .targetUnavailable)
+                    }
+                }
+                // "Now" is the whole window (a snapshot with an ROI stored only part of it), captured at the
+                // snapshot's scale so both sides go through the same rasterization.
+                let frame = authority.context.viewport?.sourceLogicalBounds ?? metadata?.windowInfo?.bounds ?? bounds
+                let scale: CaptureScalePreference = (authority.context.outputScale ?? 2) < 1.5 ? .logical1x : .native
+                let image = try await probe.windowImage(id, scale: scale)
+                let roi = region.offsetBy(dx: -frame.minX, dy: -frame.minY)
+                now = MCPScreenRegionProbe.crop(image, windowSize: frame.size, roi: roi)
                     .flatMap { PixelFingerprint(image: $0) }
             } else {
                 guard let onDisplay = MCPScreenRegionProbe.clippedToDisplay(region), onDisplay == region else {
@@ -394,7 +416,7 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
             return ToolResponse(content: response.content, isError: response.isError, meta: .object(meta))
         }
         let probe = MCPScreenRegionProbe(screenCapture: self.context.screenCapture)
-        try? await Task.sleep(for: .milliseconds(150))
+        try await Task.sleep(for: .milliseconds(150))
         let data: Data
         do {
             data = try await probe.capture(region)

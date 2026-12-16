@@ -31,8 +31,11 @@ actor UISnapshot {
     private let targetCache = OSAllocatedUnfairLock(initialState: TargetCache())
 
     nonisolated static func digest(ofFileAt path: String) -> String? {
-        guard let data = FileManager.default.contents(atPath: path) else { return nil }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        FileManager.default.contents(atPath: path).map(self.digest(of:))
+    }
+
+    nonisolated static func digest(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     init(id: String = SnapshotReference.generate().rawValue, createdAt: Date = Date()) {

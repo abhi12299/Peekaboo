@@ -71,6 +71,40 @@ struct MCPVisibleChangeTests {
         #expect(response.meta?.objectValue?["visible_change"] == .string("unavailable"))
     }
 
+    /// A request cancelled while it waits for the redraw stops there: no after capture on a stale screen.
+    @Test
+    func `a cancelled request does not capture after the settle`() async {
+        let capture = SequencedAreaCaptureService([RegionTestImages.png()])
+        capture.cancellingCapture = 0
+        let automation = PacingRecordingTypeAutomation(accessibilityGranted: true)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation, screenCapture: capture)
+
+        _ = try? await TypeTool(context: context).execute(arguments: ToolArguments(raw: [
+            "text": "a",
+            "foreground": true,
+            "roi": "100,200,300,40",
+        ]))
+
+        #expect(capture.capturedAreas.count == 1)
+    }
+
+    /// A finite but huge roi must be refused before any key is sent, not trap after.
+    @Test
+    func `an roi far outside any display is refused before typing`() async throws {
+        let capture = SequencedAreaCaptureService([RegionTestImages.png()])
+        let automation = PacingRecordingTypeAutomation(accessibilityGranted: true)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation, screenCapture: capture)
+
+        let response = try await TypeTool(context: context).execute(arguments: ToolArguments(raw: [
+            "text": "a",
+            "foreground": true,
+            "roi": "1e300,0,10,10",
+        ]))
+
+        #expect(response.isError)
+        #expect(automation.typeActionsCallCount == 0)
+    }
+
     /// press takes roi in every mode, as type does; the schema must say so.
     @Test
     func `the background-only press schema offers roi`() async {

@@ -98,23 +98,28 @@ extension DragTool {
     func windowChromeRefusal(for request: DragRequest, from start: CGPoint) async -> String? {
         guard !request.allowWindowResize, case .coordinates = request.fromTarget else { return nil }
         let liveWindows = DragWindowChrome.liveWindows()
-        let bounds: CGRect?
-        if let reference = request.coordinateReference {
-            // Only an explicit snapshot: never the implicit latest one.
-            guard let snapshot = await self.getSnapshot(id: reference),
-                  let coordinateContext = await snapshot.screenshotCoordinateContext,
-                  coordinateContext.window != nil,
-                  let captured = coordinateContext.viewport?.sourceLogicalBounds ?? coordinateContext.logicalBounds
-            else { return nil }
+        let screens = DragWindowChrome.screenFrames()
+        var bounds: CGRect?
+        // Only an explicit snapshot with a window: never the implicit latest one.
+        if let reference = request.coordinateReference,
+           let snapshot = await self.getSnapshot(id: reference),
+           let coordinateContext = await snapshot.screenshotCoordinateContext,
+           coordinateContext.window != nil,
+           let captured = coordinateContext.viewport?.sourceLogicalBounds ?? coordinateContext.logicalBounds
+        {
             let windowID = await snapshot.screenshotMetadata?.windowInfo?.windowID
             bounds = liveWindows.first { $0.windowID == windowID }?.frame ?? captured
-        } else {
+        }
+        if bounds == nil {
+            // The front window under the start point; one that fills a display has no edge to grab and would
+            // otherwise hide the real window under it.
             bounds = liveWindows.first {
-                $0.frame.insetBy(dx: -DragWindowChrome.edge, dy: -DragWindowChrome.edge).contains(start)
+                !screens.contains($0.frame) &&
+                    $0.frame.insetBy(dx: -DragWindowChrome.edge, dy: -DragWindowChrome.edge).contains(start)
             }?.frame
         }
         guard let bounds,
-              DragWindowChrome.contains(start, windowBounds: bounds, screens: DragWindowChrome.screenFrames())
+              DragWindowChrome.contains(start, windowBounds: bounds, screens: screens)
         else { return nil }
         return "The drag starts on the window's frame or title bar at (\(Int(start.x)), \(Int(start.y))), which " +
             "would move or resize the window. Nothing was sent. Start at least \(Int(DragWindowChrome.edge)) pt " +
@@ -145,11 +150,18 @@ enum DragWindowChrome {
         if let liveWindowsOverride { return liveWindowsOverride }
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
-        return list.compactMap { info in
+        return Self.liveWindows(from: list)
+    }
+
+    /// Layer-0 windows that can be seen: transparent and degenerate helper windows are skipped.
+    static func liveWindows(from list: [[String: Any]]) -> [LiveWindow] {
+        list.compactMap { info in
             guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let number = info[kCGWindowNumber as String] as? Int,
                   let boundsInfo = info[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: boundsInfo as CFDictionary)
+                  let frame = CGRect(dictionaryRepresentation: boundsInfo as CFDictionary),
+                  frame.width > 1, frame.height > 1
             else { return nil }
             return LiveWindow(windowID: number, frame: frame)
         }
@@ -166,15 +178,7 @@ enum DragWindowChrome {
     }
 
     /// Screen frames in global display points with a top-left origin, the space window bounds use.
-    @MainActor
     static func screenFrames() -> [CGRect] {
-        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return [] }
-        return NSScreen.screens.map { screen in
-            CGRect(
-                x: screen.frame.minX,
-                y: primaryHeight - screen.frame.maxY,
-                width: screen.frame.width,
-                height: screen.frame.height)
-        }
+        MCPScreenRegionProbe.displayFrames()
     }
 }

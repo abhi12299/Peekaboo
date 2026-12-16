@@ -109,6 +109,57 @@ struct MCPDragPixelCoordinateTests {
         #expect(automation.dragRequests.isEmpty)
     }
 
+    /// Transparent, tiny and display-filling helper windows are not the window the user would drag.
+    @Test
+    func `the live window list skips transparent and tiny windows`() {
+        let list: [[String: Any]] = [
+            [
+                kCGWindowLayer as String: 0,
+                kCGWindowNumber as String: 1,
+                kCGWindowAlpha as String: 0.0,
+                kCGWindowBounds as String: ["X": 0, "Y": 0, "Width": 500, "Height": 500],
+            ],
+            [
+                kCGWindowLayer as String: 0,
+                kCGWindowNumber as String: 2,
+                kCGWindowAlpha as String: 1.0,
+                kCGWindowBounds as String: ["X": 0, "Y": 0, "Width": 1, "Height": 1],
+            ],
+            [
+                kCGWindowLayer as String: 0,
+                kCGWindowNumber as String: 3,
+                kCGWindowAlpha as String: 1.0,
+                kCGWindowBounds as String: ["X": 100, "Y": 50, "Width": 1000, "Height": 500],
+            ],
+        ]
+
+        #expect(DragWindowChrome.liveWindows(from: list).map(\.windowID) == [3])
+    }
+
+    @Test
+    func `a display-filling window does not hide the window under it from the guard`() async throws {
+        let automation = MockAutomationService(accessibilityGranted: true)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation)
+        let display = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let windows = [
+            DragWindowChrome.LiveWindow(windowID: 7, frame: display),
+            DragWindowChrome.LiveWindow(windowID: 42, frame: Self.bounds),
+        ]
+
+        let response = try await MCPScreenRegionProbe.$displayFramesOverride.withValue([display]) {
+            try await DragWindowChrome.$liveWindowsOverride.withValue(windows) {
+                try await DragTool(context: context).execute(arguments: ToolArguments(raw: [
+                    "from_coords": "101,300",
+                    "to_coords": "500,300",
+                    "foreground": true,
+                ]))
+            }
+        }
+
+        #expect(response.isError)
+        #expect(automation.dragRequests.isEmpty)
+    }
+
     /// The window moved after `see`: the guard uses where it is now.
     @Test
     func `the edge guard uses the live frame of the snapshot window`() async throws {
