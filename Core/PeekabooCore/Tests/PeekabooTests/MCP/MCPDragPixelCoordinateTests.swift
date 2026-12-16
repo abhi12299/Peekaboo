@@ -63,6 +63,73 @@ struct MCPDragPixelCoordinateTests {
         #expect(!DragWindowChrome.contains(CGPoint(x: 600, y: 400), windowBounds: screen, screens: []))
     }
 
+    /// One authoritative snapshot: points are mapped and dispatched against the same capture.
+    @Test
+    func `drag refuses differing snapshot and coordinate_reference`() async throws {
+        let automation = MockAutomationService(accessibilityGranted: true)
+        let (context, snapshotID) = try await Self.contextWithSnapshot(automation: automation)
+
+        let response = try await DragTool(context: context).execute(arguments: ToolArguments(raw: [
+            "from_coords": "1000,500",
+            "to_coords": "1200,500",
+            "coordinate_space": "image_pixels",
+            "coordinate_reference": snapshotID,
+            "snapshot": "ps1_0123456789abcdef0123456789abcdef",
+            "foreground": true,
+        ]))
+
+        #expect(response.isError)
+        #expect(automation.dragRequests.isEmpty)
+    }
+
+    /// macOS starts a resize a few points outside the frame too.
+    @Test
+    func `the edge band reaches a few points outside the frame`() {
+        #expect(DragWindowChrome.contains(CGPoint(x: 97, y: 300), windowBounds: Self.bounds, screens: []))
+        #expect(!DragWindowChrome.contains(CGPoint(x: 90, y: 300), windowBounds: Self.bounds, screens: []))
+    }
+
+    /// The RDP incident: hand-made global coordinates with no snapshot. The live window under the start point
+    /// is guarded; no older snapshot is used.
+    @Test
+    func `a foreground global drag without a snapshot is guarded by the live window under the start`() async throws {
+        let automation = MockAutomationService(accessibilityGranted: true)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation)
+        let windows = [DragWindowChrome.LiveWindow(windowID: 42, frame: Self.bounds)]
+
+        let response = try await DragWindowChrome.$liveWindowsOverride.withValue(windows) {
+            try await DragTool(context: context).execute(arguments: ToolArguments(raw: [
+                "from_coords": "101,300",
+                "to_coords": "500,300",
+                "foreground": true,
+            ]))
+        }
+
+        #expect(response.isError)
+        #expect(automation.dragRequests.isEmpty)
+    }
+
+    /// The window moved after `see`: the guard uses where it is now.
+    @Test
+    func `the edge guard uses the live frame of the snapshot window`() async throws {
+        let automation = MockAutomationService(accessibilityGranted: true)
+        let (context, snapshotID) = try await Self.contextWithSnapshot(automation: automation)
+        let moved = Self.bounds.offsetBy(dx: 300, dy: 0)
+        let windows = [DragWindowChrome.LiveWindow(windowID: 42, frame: moved)]
+
+        let response = try await DragWindowChrome.$liveWindowsOverride.withValue(windows) {
+            try await DragTool(context: context).execute(arguments: ToolArguments(raw: [
+                "from_coords": "\(Int(moved.minX) + 2),300",
+                "to_coords": "\(Int(moved.midX)),300",
+                "coordinate_reference": snapshotID,
+                "foreground": true,
+            ]))
+        }
+
+        #expect(response.isError)
+        #expect(automation.dragRequests.isEmpty)
+    }
+
     /// A 2x capture of a 1000x500 pt window at (100,50), as `see` would store it.
     static func contextWithSnapshot(automation: MockAutomationService) async throws -> (MCPToolContext, String) {
         let window = ServiceWindowInfo(

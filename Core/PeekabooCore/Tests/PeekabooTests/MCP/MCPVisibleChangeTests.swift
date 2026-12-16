@@ -33,6 +33,52 @@ struct MCPVisibleChangeTests {
         ])
     }
 
+    /// visible_change is evidence only. A capture that fails before or after the action never stops the action
+    /// or changes its outcome; the evidence is reported as unavailable.
+    @Test(arguments: [0, 1])
+    func `a failed region capture never changes the type outcome`(failingCapture: Int) async throws {
+        let capture = SequencedAreaCaptureService([RegionTestImages.png()])
+        capture.failingCaptures = [failingCapture]
+        let automation = PacingRecordingTypeAutomation(accessibilityGranted: true)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation, screenCapture: capture)
+
+        let response = try await TypeTool(context: context).execute(arguments: ToolArguments(raw: [
+            "text": "a",
+            "foreground": true,
+            "roi": "100,200,300,40",
+        ]))
+
+        #expect(!response.isError)
+        #expect(automation.typeActionsCallCount == 1)
+        #expect(response.meta?.objectValue?["visible_change"] == .string("unavailable"))
+    }
+
+    @Test
+    func `a failed after capture keeps the press response`() async throws {
+        let capture = SequencedAreaCaptureService([RegionTestImages.png()])
+        capture.failingCaptures = [1]
+        let automation = HotkeyCountingAutomation(accessibilityGranted: true)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation, screenCapture: capture)
+
+        let response = try await PressTool(context: context).execute(arguments: ToolArguments(raw: [
+            "keys": ["return"],
+            "foreground": true,
+            "roi": "10,10,300,40",
+        ]))
+
+        #expect(!response.isError)
+        #expect(automation.hotkeys.count == 1)
+        #expect(response.meta?.objectValue?["visible_change"] == .string("unavailable"))
+    }
+
+    /// press takes roi in every mode, as type does; the schema must say so.
+    @Test
+    func `the background-only press schema offers roi`() async {
+        let context = await MCPToolTestHelpers.makeContext(executionPolicy: .backgroundOnly)
+        let properties = PressTool(context: context).inputSchema.objectValue?["properties"]?.objectValue
+        #expect(properties?["roi"] != nil)
+    }
+
     @Test
     func `press with a region reports whether it visibly changed`() async throws {
         let capture = SequencedAreaCaptureService([

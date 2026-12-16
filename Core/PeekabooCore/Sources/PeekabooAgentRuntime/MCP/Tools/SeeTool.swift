@@ -25,8 +25,9 @@ public struct SeeTool: MCPTool {
         Do not infer an element's role or type from the shape of its ID. Creates or updates a
         snapshot that tracks UI state. Observation is background-only and does not focus the target
         unless `web_focus` is explicitly enabled for sparse embedded web content.
-        When the result says "Pixel-only window" (a remote desktop or canvas), use coordinate_space: image_pixels
-        with this snapshot for click, drag, scroll and type instead of converting coordinates by hand.
+        When the result says "Pixel-only window" (a remote desktop or canvas), pass coords to click, drag and
+        scroll with coordinate_space: image_pixels and coordinate_reference set to this snapshot's ID, instead of
+        converting coordinates by hand.
         """
     }
 

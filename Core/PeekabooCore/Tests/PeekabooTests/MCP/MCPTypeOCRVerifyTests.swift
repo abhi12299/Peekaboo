@@ -10,13 +10,24 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MCPTypeOCRVerifyTests {
-    @Test(arguments: [("echo pypi done", false), ("cho pypiech done", true)])
-    func `ocr verify reports a mismatch as an error`(observed: String, mismatch: Bool) async throws {
+    /// The typed text must end the current (last) line: a longer line, a garbled line under an old matching
+    /// one, or a scrambled line is a mismatch. A line the terminal wrapped still matches.
+    @Test(arguments: [
+        ("PS C:\\> echo pypi", false),
+        ("PS C:\\> echo pypi done", true),
+        ("PS C:\\> cho pypiech", true),
+        ("PS C:\\> echo pypi\nPS C:\\> cho pypiech", true),
+        ("PS C:\\> echo py\npi", false),
+    ])
+    func `ocr verify accepts only the typed text at the end of the current line`(
+        observed: String,
+        mismatch: Bool) async throws
+    {
         let automation = PacingRecordingTypeAutomation(accessibilityGranted: true)
         let capture = SequencedAreaCaptureService([RegionTestImages.png()])
         let context = await MCPToolTestHelpers.makeContext(automation: automation, screenCapture: capture)
 
-        let response = try await MCPScreenRegionProbe.$ocrRecognizer.withValue(QueuedOCR(["PS C:\\> " + observed])) {
+        let response = try await MCPScreenRegionProbe.$ocrRecognizer.withValue(QueuedOCR([observed])) {
             try await TypeTool(context: context).execute(arguments: ToolArguments(raw: [
                 "text": "echo pypi",
                 "foreground": true,
@@ -26,9 +37,35 @@ struct MCPTypeOCRVerifyTests {
         }
 
         #expect(response.isError == mismatch)
+        #expect(response.meta?.objectValue?["ocr_match"] == .bool(!mismatch))
+        #expect(automation.typeActionsCallCount == 1)
+    }
+
+    /// The OCR read-back is evidence. When it fails after typing, the text was still sent: say so, keep the
+    /// type metadata, and leave ocr_match unknown.
+    @Test
+    func `a failed ocr read back after typing says the text was dispatched`() async throws {
+        let automation = PacingRecordingTypeAutomation(accessibilityGranted: true)
+        let capture = SequencedAreaCaptureService([RegionTestImages.png()])
+        capture.failingCaptures = [0]
+        let context = await MCPToolTestHelpers.makeContext(automation: automation, screenCapture: capture)
+
+        let response = try await TypeTool(context: context).execute(arguments: ToolArguments(raw: [
+            "text": "echo pypi",
+            "foreground": true,
+            "roi": "10,10,600,30",
+            "verify": "ocr",
+        ]))
+
+        #expect(response.isError)
+        let text = response.content.compactMap { content -> String? in
+            if case let .text(text, _, _) = content { return text }
+            return nil
+        }.joined()
+        #expect(text.contains("was dispatched"))
         let meta = try #require(response.meta?.objectValue)
-        #expect(meta["ocr_match"] == .bool(!mismatch))
-        #expect(meta["ocr_text"] == .string("PS C:\\> " + observed))
+        #expect(meta["ocr_match"] == .null)
+        #expect(meta["characters_typed"] != nil)
         #expect(automation.typeActionsCallCount == 1)
     }
 

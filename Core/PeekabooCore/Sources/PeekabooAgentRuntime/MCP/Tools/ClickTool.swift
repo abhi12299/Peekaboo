@@ -26,7 +26,8 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
         A delivered click is a success even when its effect is unverified. When the result says its snapshot may be
         reused, keep clicking element IDs from that same explicit snapshot and observe once at the end; otherwise
         run `see` again before the next action.
-        In a pixel-only window (remote desktop), pass coords with coordinate_space: image_pixels and the snapshot,
+        In a pixel-only window (remote desktop), pass coords with coordinate_space: image_pixels and
+        coordinate_reference set to the snapshot's ID,
         and add expect_text or expect_unchanged so a target that moved is refused instead of clicked.
         \(PeekabooMCPVersion.banner) using openai/gpt-5.6, anthropic/claude-opus-5
         """
@@ -145,7 +146,10 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
 
         do {
             let resolution = try await self.resolveClickTarget(for: request)
-            try await self.checkExpectedText(arguments.getString("expect_text"), at: resolution.location)
+            try await self.checkExpectedText(
+                arguments.getString("expect_text"),
+                at: resolution.location,
+                within: resolution.expectedWindowBounds)
             if arguments.getBool("expect_unchanged") == true {
                 try await self.checkUnchangedSinceSnapshot(at: resolution.location, snapshotId: resolution.snapshotId)
             }
@@ -274,13 +278,29 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
     // MARK: - Pixel checks
 
     /// Reads the area around the target just before the click and refuses when it no longer shows the text.
+    /// The area is clipped to the target window and the display; a failed read is a refusal (nothing clicked).
     @MainActor
-    private func checkExpectedText(_ expected: String?, at point: CGPoint) async throws {
+    private func checkExpectedText(_ expected: String?, at point: CGPoint, within windowBounds: CGRect?) async throws {
         guard let expected = expected?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty else {
             return
         }
-        let region = CGRect(x: point.x - 80, y: point.y - 30, width: 160, height: 60)
-        let observed = try await MCPScreenRegionProbe(screenCapture: self.context.screenCapture).text(region)
+        var area = CGRect(x: point.x - 80, y: point.y - 30, width: 160, height: 60)
+        if let windowBounds { area = area.intersection(windowBounds) }
+        guard !area.isNull, !area.isEmpty, let region = MCPScreenRegionProbe.clippedToDisplay(area) else {
+            throw ClickToolError(
+                "expect_text: the target is not on a display. Nothing was clicked.",
+                refusalReason: .targetUnavailable)
+        }
+        let observed: String
+        do {
+            observed = try await MCPScreenRegionProbe(screenCapture: self.context.screenCapture).text(region)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ClickToolError(
+                "expect_text could not read the target (\(error.localizedDescription)). Nothing was clicked.",
+                refusalReason: .targetUnavailable)
+        }
         let normalizedObserved = MCPScreenRegionProbe.normalized(observed).lowercased()
         guard normalizedObserved.contains(MCPScreenRegionProbe.normalized(expected).lowercased()) else {
             throw ClickToolError(
@@ -290,18 +310,28 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
         }
     }
 
-    /// Compares the area around the target in the agent's snapshot with the screen now, and refuses when it moved.
+    /// Compares the area around the target in the agent's snapshot with the same window now, and refuses when it
+    /// changed. "Now" is a fresh capture of the snapshot's window (its own pipeline, so nothing on top counts),
+    /// or of the screen area for a capture without a window.
     @MainActor
     private func checkUnchangedSinceSnapshot(at point: CGPoint, snapshotId: String?) async throws {
         let unavailable = ClickToolError(
-            "expect_unchanged needs a pixel-backed snapshot from see that contains the target (pass snapshot).",
+            "expect_unchanged needs a pixel-backed snapshot from see that contains the target (pass snapshot). " +
+                "Nothing was clicked.",
             refusalReason: .targetUnavailable)
-        guard let snapshot = await self.getSnapshot(id: snapshotId),
+        guard let snapshotId, let snapshot = await self.getSnapshot(id: snapshotId),
               let path = await snapshot.screenshotPath,
               let screenshot = FileManager.default.contents(atPath: path),
               let authority = try? await snapshot.coordinateAuthority(),
               let bounds = authority.context.logicalBounds
         else { throw unavailable }
+        // A later see may write the same path: the file must still be the snapshot's own capture.
+        guard let digest = await snapshot.screenshotDigest, UISnapshot.digest(ofFileAt: path) == digest else {
+            throw ClickToolError(
+                "The image of snapshot \(snapshot.id) was overwritten since it was taken. Nothing was clicked; " +
+                    "observe the window again before retrying.",
+                refusalReason: .targetUnavailable)
+        }
         let region = CGRect(x: point.x - 30, y: point.y - 20, width: 60, height: 40).intersection(bounds)
         guard !region.isNull, !region.isEmpty,
               let imageRect = CaptureCoordinateMapper.imageRect(
@@ -310,7 +340,34 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
                   imageSize: authority.context.deliveredImageSize),
               let then = PixelFingerprint(imageData: screenshot, cropping: imageRect)
         else { throw unavailable }
-        let now = try await MCPScreenRegionProbe(screenCapture: self.context.screenCapture).fingerprint(region)
+        let probe = MCPScreenRegionProbe(screenCapture: self.context.screenCapture)
+        let now: PixelFingerprint?
+        do {
+            let metadata = await snapshot.screenshotMetadata
+            if metadata?.mode == .window, let windowID = metadata?.windowInfo?.windowID,
+               let id = CGWindowID(exactly: windowID)
+            {
+                let image = try await probe.windowImage(id)
+                let roi = region.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+                now = MCPScreenRegionProbe.crop(image, windowSize: bounds.size, roi: roi)
+                    .flatMap { PixelFingerprint(image: $0) }
+            } else {
+                guard let onDisplay = MCPScreenRegionProbe.clippedToDisplay(region), onDisplay == region else {
+                    throw unavailable
+                }
+                now = try await probe.fingerprint(region)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as ClickToolError {
+            throw error
+        } catch {
+            throw ClickToolError(
+                "expect_unchanged could not capture the target now (\(error.localizedDescription)). " +
+                    "Nothing was clicked.",
+                refusalReason: .targetUnavailable)
+        }
+        guard let now else { throw unavailable }
         guard !then.isChanged(comparedTo: now) else {
             throw ClickToolError(
                 "The target area changed since snapshot \(snapshot.id). Nothing was clicked; observe the window " +
@@ -319,22 +376,34 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
         }
     }
 
-    /// Adds a 120x120 pt crop around the click point, taken just after the click and clipped to the window.
+    /// Adds a 120x120 pt crop around the click point, taken just after the click and clipped to the window and
+    /// the display. The crop is optional evidence: when it fails, the click's response is kept with crop_error.
     @MainActor
     private func attachingCrop(
         to response: ToolResponse,
         around point: CGPoint,
         within windowBounds: CGRect?) async throws -> ToolResponse
     {
-        var region = CGRect(x: point.x - 60, y: point.y - 60, width: 120, height: 120)
+        var area = CGRect(x: point.x - 60, y: point.y - 60, width: 120, height: 120)
         if let windowBounds {
-            region = region.intersection(windowBounds)
+            area = area.intersection(windowBounds)
         }
-        guard !region.isNull, !region.isEmpty else { return response }
-        let probe = MCPScreenRegionProbe(screenCapture: self.context.screenCapture)
-        try await Task.sleep(for: .milliseconds(150))
-        let data = try await probe.capture(region)
         var meta = response.meta?.objectValue ?? [:]
+        guard !area.isNull, !area.isEmpty, let region = MCPScreenRegionProbe.clippedToDisplay(area) else {
+            meta["crop_error"] = .string("The crop area is not on a display.")
+            return ToolResponse(content: response.content, isError: response.isError, meta: .object(meta))
+        }
+        let probe = MCPScreenRegionProbe(screenCapture: self.context.screenCapture)
+        try? await Task.sleep(for: .milliseconds(150))
+        let data: Data
+        do {
+            data = try await probe.capture(region)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            meta["crop_error"] = .string(error.localizedDescription)
+            return ToolResponse(content: response.content, isError: response.isError, meta: .object(meta))
+        }
         meta["crop_region"] = .string(
             "\(Int(region.minX)),\(Int(region.minY)),\(Int(region.width)),\(Int(region.height))")
         return ToolResponse(

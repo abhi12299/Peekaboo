@@ -91,15 +91,29 @@ extension DragTool {
         return CGPoint(x: x, y: y)
     }
 
-    /// A coordinate drag that starts on the captured window's frame or title bar moves or resizes the window
-    /// instead of dragging its content. Returns the refusal message, or nil when the start is safe.
+    /// A coordinate drag that starts on a window's frame or title bar moves or resizes the window instead of
+    /// dragging its content. The window is the snapshot's window where it is now, or, without a snapshot, the
+    /// live window under the start point. Returns the refusal message, or nil when the start is safe.
     @MainActor
     func windowChromeRefusal(for request: DragRequest, from start: CGPoint) async -> String? {
-        guard !request.allowWindowResize, case .coordinates = request.fromTarget,
-              let snapshot = await self.getSnapshot(id: request.coordinateReference),
-              let coordinateContext = await snapshot.screenshotCoordinateContext,
-              coordinateContext.window != nil,
-              let bounds = coordinateContext.viewport?.sourceLogicalBounds ?? coordinateContext.logicalBounds,
+        guard !request.allowWindowResize, case .coordinates = request.fromTarget else { return nil }
+        let liveWindows = DragWindowChrome.liveWindows()
+        let bounds: CGRect?
+        if let reference = request.coordinateReference {
+            // Only an explicit snapshot: never the implicit latest one.
+            guard let snapshot = await self.getSnapshot(id: reference),
+                  let coordinateContext = await snapshot.screenshotCoordinateContext,
+                  coordinateContext.window != nil,
+                  let captured = coordinateContext.viewport?.sourceLogicalBounds ?? coordinateContext.logicalBounds
+            else { return nil }
+            let windowID = await snapshot.screenshotMetadata?.windowInfo?.windowID
+            bounds = liveWindows.first { $0.windowID == windowID }?.frame ?? captured
+        } else {
+            bounds = liveWindows.first {
+                $0.frame.insetBy(dx: -DragWindowChrome.edge, dy: -DragWindowChrome.edge).contains(start)
+            }?.frame
+        }
+        guard let bounds,
               DragWindowChrome.contains(start, windowBounds: bounds, screens: DragWindowChrome.screenFrames())
         else { return nil }
         return "The drag starts on the window's frame or title bar at (\(Int(start.x)), \(Int(start.y))), which " +
@@ -117,10 +131,36 @@ enum DragWindowChrome {
     static let edge: CGFloat = 6
     static let titleBar: CGFloat = 28
 
-    /// True when `point` is within `edge` pt of the window frame or on its title bar. A window that fills a
-    /// screen has neither, so it is never chrome.
+    struct LiveWindow: Sendable, Equatable {
+        let windowID: Int
+        let frame: CGRect
+    }
+
+    /// Test seam: the on-screen windows, front to back.
+    @TaskLocal static var liveWindowsOverride: [LiveWindow]?
+
+    /// On-screen normal windows, front to back, in global display points with a top-left origin.
+    @MainActor
+    static func liveWindows() -> [LiveWindow] {
+        if let liveWindowsOverride { return liveWindowsOverride }
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        return list.compactMap { info in
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let number = info[kCGWindowNumber as String] as? Int,
+                  let boundsInfo = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: boundsInfo as CFDictionary)
+            else { return nil }
+            return LiveWindow(windowID: number, frame: frame)
+        }
+    }
+
+    /// True when `point` is within `edge` pt of the window frame (inside or just outside it, where macOS also
+    /// starts a resize) or on its title bar. A window that fills a screen has neither, so it is never chrome.
     static func contains(_ point: CGPoint, windowBounds: CGRect, screens: [CGRect]) -> Bool {
-        guard windowBounds.contains(point), !screens.contains(windowBounds) else { return false }
+        guard windowBounds.insetBy(dx: -self.edge, dy: -self.edge).contains(point),
+              !screens.contains(windowBounds)
+        else { return false }
         let inner = windowBounds.insetBy(dx: Self.edge, dy: Self.edge)
         return !inner.contains(point) || point.y < windowBounds.minY + Self.titleBar
     }

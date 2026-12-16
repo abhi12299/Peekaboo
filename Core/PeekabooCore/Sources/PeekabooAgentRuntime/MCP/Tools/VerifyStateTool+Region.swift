@@ -24,7 +24,12 @@ struct VerifyRegionRequest {
     static let maximumTimeoutMilliseconds = 120_000
     static let pollInterval: Duration = .milliseconds(250)
 
-    let processIdentifier: pid_t?
+    enum Owner: Equatable {
+        case pid(pid_t)
+        case app(String)
+    }
+
+    let owner: Owner
     let windowID: CGWindowID
     let predicates: [Predicate]
     let timeoutMilliseconds: Int
@@ -50,9 +55,26 @@ struct VerifyRegionRequest {
         else {
             throw VerifyStateInputError("region predicates need window_id: the exact window the roi is inside")
         }
-        let pid = arguments.getValue(for: "pid")?.intValue
-        guard pid != nil || arguments.getString("app")?.isEmpty == false else {
+        let app = arguments.getString("app")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawPID = arguments.getValue(for: "pid")
+        let owner: Owner
+        switch (app?.isEmpty == false ? app : nil, rawPID) {
+        case let (app?, nil):
+            owner = .app(app)
+        case let (nil, value?):
+            guard let pid = value.intValue.flatMap({ Int32(exactly: $0) }), pid > 0 else {
+                throw VerifyStateInputError("pid must be a positive process identifier")
+            }
+            owner = .pid(pid)
+        default:
             throw VerifyStateInputError("exactly one of app or pid is required")
+        }
+        for name in ["window_title", "window_index"] where arguments.getValue(for: name) != nil {
+            throw VerifyStateInputError("region predicates take window_id only; \(name) cannot be combined with it")
+        }
+        if arguments.getBool("final_screenshot") == true {
+            throw VerifyStateInputError(
+                "final_screenshot is not supported with region predicates; call see or image afterwards")
         }
         let timeout = arguments.getValue(for: "timeout_ms")?.intValue ?? 5000
         guard (100...Self.maximumTimeoutMilliseconds).contains(timeout) else {
@@ -62,8 +84,11 @@ struct VerifyRegionRequest {
         guard (1...10).contains(stableSamples) else {
             throw VerifyStateInputError("stable_samples must be between 1 and 10")
         }
+        if kinds.contains("region_stable"), stableSamples < 2 {
+            throw VerifyStateInputError("region_stable needs stable_samples of at least 2: one frame proves nothing")
+        }
         return try VerifyRegionRequest(
-            processIdentifier: pid.flatMap { Int32(exactly: $0) },
+            owner: owner,
             windowID: windowID,
             predicates: objects.map(Self.predicate),
             timeoutMilliseconds: timeout,
@@ -74,7 +99,7 @@ struct VerifyRegionRequest {
         guard let roiObject = object["roi"]?.objectValue,
               let x = roiObject["x"]?.doubleValue, let y = roiObject["y"]?.doubleValue,
               let width = roiObject["width"]?.doubleValue, let height = roiObject["height"]?.doubleValue,
-              width > 0, height > 0, x >= 0, y >= 0
+              [x, y, width, height].allSatisfy(\.isFinite), width > 0, height > 0, x >= 0, y >= 0
         else {
             throw VerifyStateInputError("region predicates need roi {x,y,width,height} in window points")
         }
@@ -83,6 +108,12 @@ struct VerifyRegionRequest {
             return .stable(roi: roi)
         }
         if let pattern = object["pattern"]?.stringValue {
+            guard object["text"] == nil else {
+                throw VerifyStateInputError("region_text takes text or pattern, not both")
+            }
+            guard !pattern.isEmpty else {
+                throw VerifyStateInputError("pattern must not be empty")
+            }
             do {
                 return try .pattern(roi: roi, regex: NSRegularExpression(pattern: pattern), source: pattern)
             } catch {
@@ -108,6 +139,9 @@ extension Value {
 
 @MainActor
 extension VerifyStateTool {
+    /// Samples capture the exact window and crop the roi from it, so a window on top cannot supply the text or
+    /// the stable pixels, and a window partly off the display still works. The owner process is pinned across
+    /// samples, and a sample that ends after the deadline does not count.
     func verifyRegions(_ request: VerifyRegionRequest) async throws -> ToolResponse {
         let clock = ContinuousClock()
         let startedAt = clock.now
@@ -123,6 +157,11 @@ extension VerifyStateTool {
             return Int(elapsed.seconds) * 1000 + Int(elapsed.attoseconds / 1_000_000_000_000_000)
         }
 
+        func remainingSeconds() -> Double {
+            let remaining = clock.now.duration(to: deadline).components
+            return Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
+        }
+
         func response(_ status: VerifyStateStatus, _ message: String) -> ToolResponse {
             var meta: [String: Value] = [
                 "status": .string(status.rawValue),
@@ -136,30 +175,76 @@ extension VerifyStateTool {
             return ToolResponse.text(message, meta: .object(meta))
         }
 
+        let pid: pid_t
+        switch request.owner {
+        case let .pid(value):
+            pid = value
+        case let .app(identifier):
+            guard let application = try? await self.context.applications.findApplication(identifier: identifier)
+            else { return response(.unknown, "App \(identifier) is not running; region state is unknown.") }
+            pid = application.processIdentifier
+        }
+        let pinnedGeneration = self.processStartIdentityProvider(pid)
+
         while true {
             try Task.checkCancellation()
+            guard remainingSeconds() > 0 else {
+                return response(
+                    .unsatisfied,
+                    "Region predicates not satisfied within \(request.timeoutMilliseconds) ms " +
+                        "(\(sampleCount) samples).")
+            }
             guard let window = self.windowIdentityProvider(request.windowID) else {
                 return response(.unknown, "Window \(request.windowID) is gone; region state is unknown.")
             }
-            if let pid = request.processIdentifier, window.ownerProcessIdentifier != pid {
+            guard window.ownerProcessIdentifier == pid,
+                  self.processStartIdentityProvider(pid) == pinnedGeneration
+            else {
                 return response(.unknown, "Window \(request.windowID) is not owned by PID \(pid).")
             }
+            guard window.isOnScreen else {
+                return response(.unknown, "Window \(request.windowID) is not on screen; region state is unknown.")
+            }
+            let windowSize = window.bounds.size
+            if let outside = request.predicates.first(where: {
+                !CGRect(origin: .zero, size: windowSize).contains($0.roi)
+            }) {
+                return ToolResponse.error(
+                    "roi \(outside.roi) is outside window \(request.windowID) " +
+                        "(\(Int(windowSize.width))x\(Int(windowSize.height)) pt).")
+            }
             sampleCount += 1
+            let image: CGImage
+            do {
+                image = try await probe.windowImage(request.windowID)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return response(
+                    .unknown,
+                    "Window \(request.windowID) could not be captured: \(error.localizedDescription)")
+            }
             var allSatisfied = true
             for (index, predicate) in request.predicates.enumerated() {
-                let rect = predicate.roi.offsetBy(dx: window.bounds.minX, dy: window.bounds.minY)
+                guard let region = MCPScreenRegionProbe.crop(image, windowSize: windowSize, roi: predicate.roi) else {
+                    return response(.unknown, "The roi could not be cut from the window capture.")
+                }
                 switch predicate {
                 case let .text(_, contains):
-                    let text = try await probe.text(rect)
+                    guard let text = try await self.regionText(region, probe: probe, seconds: remainingSeconds())
+                    else { return response(.unknown, "The region could not be read.") }
                     observedText[index] = String(text.prefix(500))
                     allSatisfied = allSatisfied && text.contains(contains)
                 case let .pattern(_, regex, _):
-                    let text = try await probe.text(rect)
+                    guard let text = try await self.regionText(region, probe: probe, seconds: remainingSeconds())
+                    else { return response(.unknown, "The region could not be read.") }
                     observedText[index] = String(text.prefix(500))
                     let range = NSRange(text.startIndex..., in: text)
                     allSatisfied = allSatisfied && regex.firstMatch(in: text, range: range) != nil
                 case .stable:
-                    let current = try await probe.fingerprint(rect)
+                    guard let current = PixelFingerprint(image: region) else {
+                        return response(.unknown, "The region could not be decoded.")
+                    }
                     if let last = previous[index], !last.isChanged(comparedTo: current) {
                         identicalRuns[index, default: 1] += 1
                     } else {
@@ -169,16 +254,25 @@ extension VerifyStateTool {
                     allSatisfied = allSatisfied && identicalRuns[index, default: 1] >= request.stableSamples
                 }
             }
-            if allSatisfied {
+            // A sample that ends after the deadline does not count.
+            if allSatisfied, remainingSeconds() >= 0 {
                 return response(.satisfied, "Region predicates satisfied after \(sampleCount) sample(s).")
             }
-            guard clock.now.advanced(by: VerifyRegionRequest.pollInterval) < deadline else {
-                return response(
-                    .unsatisfied,
-                    "Region predicates not satisfied within \(request.timeoutMilliseconds) ms " +
-                        "(\(sampleCount) samples).")
-            }
-            try await Task.sleep(for: VerifyRegionRequest.pollInterval)
+            let remaining = remainingSeconds()
+            guard remaining > 0 else { continue }
+            try await Task.sleep(for: min(VerifyRegionRequest.pollInterval, .milliseconds(Int(remaining * 1000))))
+        }
+    }
+
+    /// OCR with only the time left; nil when the read fails or runs out of time.
+    private func regionText(_ region: CGImage, probe: MCPScreenRegionProbe, seconds: Double) async throws -> String? {
+        guard seconds > 0 else { return nil }
+        do {
+            return try await probe.text(of: region, timeoutSeconds: min(OCRService.defaultTimeoutSeconds, seconds))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
         }
     }
 }

@@ -30,6 +30,19 @@ struct PixelFingerprintTests {
         #expect(!field.isChanged(comparedTo: caret))
         #expect(field.isChanged(comparedTo: glyph))
     }
+
+    /// In a large region one character barely moves the mean; it must still count, while a caret must not.
+    @Test
+    func `one typed character in a large region is a change but a caret is not`() throws {
+        let terminal = try #require(PixelFingerprint(imageData: TestImages.png(width: 800, height: 400)))
+        let glyph = try #require(PixelFingerprint(imageData: TestImages.png(
+            width: 800, height: 400, block: CGRect(x: 400, y: 200, width: 8, height: 16))))
+        let caret = try #require(PixelFingerprint(imageData: TestImages.png(
+            width: 800, height: 400, block: CGRect(x: 400, y: 200, width: 1, height: 16))))
+
+        #expect(terminal.isChanged(comparedTo: glyph))
+        #expect(!terminal.isChanged(comparedTo: caret))
+    }
 }
 
 extension PixelFingerprintTests {

@@ -23,6 +23,9 @@ struct ToolFilteringTests {
         "browser,image",
         "browser,capture",
         "browser,verify_state",
+        "browser,click",
+        "browser,type",
+        "browser,press",
         "browser,agent",
         "browser,future_unknown_tool",
     ])

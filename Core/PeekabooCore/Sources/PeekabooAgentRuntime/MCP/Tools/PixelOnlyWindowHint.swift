@@ -5,8 +5,9 @@ import PeekabooAutomationKit
 /// content area, only the title bar buttons and containers such as a scroll area.
 enum PixelOnlyWindowHint {
     static let text =
-        "Pixel-only window: the content area has no accessibility elements. Use coordinate_space: image_pixels " +
-        "with this snapshot for click, drag, scroll and type, and verify_state region_text/region_stable to wait."
+        "Pixel-only window: the content area has no accessibility elements. For click, drag and scroll, pass " +
+        "coords with coordinate_space: image_pixels and coordinate_reference set to this snapshot's ID. Use " +
+        "verify_state region_text/region_stable to wait."
 
     private static let containerRoles: Set<String> = [
         "AXScrollArea", "AXGroup", "AXWindow", "AXSplitGroup", "AXLayoutArea", "AXUnknown", "AXImage",

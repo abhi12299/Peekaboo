@@ -137,6 +137,16 @@ struct MCPToolContextTests {
             ("capture", ToolArguments(value: .object([:]))),
             ("capture", ToolArguments(value: .object(["source": .string("live")]))),
             ("verify_state", ToolArguments(value: .object(["final_screenshot": .bool(true)]))),
+            // Pixel options capture the screen too.
+            ("click", ToolArguments(value: .object(["expect_text": .string("OK")]))),
+            ("click", ToolArguments(value: .object(["expect_unchanged": .bool(true)]))),
+            ("click", ToolArguments(value: .object(["return_crop": .bool(true)]))),
+            ("type", ToolArguments(value: .object(["roi": .string("0,0,10,10")]))),
+            ("type", ToolArguments(value: .object(["verify": .string("ocr")]))),
+            ("press", ToolArguments(value: .object(["roi": .string("0,0,10,10")]))),
+            ("verify_state", ToolArguments(value: .object(["predicates": .array([
+                .object(["kind": .string("region_text")]),
+            ])]))),
         ] {
             let counter = MCPToolInvocationCounter()
             let response = try await serverContext.execute(
@@ -163,6 +173,8 @@ struct MCPToolContextTests {
             ("see", ToolArguments(value: .object(["capture_engine": .string(" CLASSIC ")]))),
             ("capture", ToolArguments(value: .object(["source": .string(" VIDEO ")]))),
             ("verify_state", ToolArguments(value: .object(["final_screenshot": .bool(false)]))),
+            ("click", ToolArguments(value: .object(["coords": .string("10,10")]))),
+            ("type", ToolArguments(value: .object(["text": .string("a")]))),
         ] {
             let counter = MCPToolInvocationCounter()
             let response = try await serverContext.execute(
@@ -414,6 +426,16 @@ private struct MCPToolInvocationProbe: MCPTool {
                 "capture_focus": SchemaBuilder.string(),
                 "final_screenshot": SchemaBuilder.boolean(),
                 "source": SchemaBuilder.string(),
+                "expect_text": SchemaBuilder.string(),
+                "expect_unchanged": SchemaBuilder.boolean(),
+                "return_crop": SchemaBuilder.boolean(),
+                "roi": SchemaBuilder.string(),
+                "verify": SchemaBuilder.string(),
+                "coords": SchemaBuilder.string(),
+                "text": SchemaBuilder.string(),
+                "predicates": SchemaBuilder.array(items: SchemaBuilder.object(properties: [
+                    "kind": SchemaBuilder.string(),
+                ], required: [])),
             ],
             required: [])
     }

@@ -71,6 +71,8 @@ enum MCPToolCaptureRequirement: Sendable, Equatable {
     case always
     case liveCaptureSource
     case requestedFinalScreenshot
+    /// Captures only when a pixel option is set (click expect_text, type roi, verify_state region predicates).
+    case pixelOptions
 
     static func profile(toolName: String) -> MCPToolCaptureRequirement? {
         switch toolName {
@@ -80,8 +82,10 @@ enum MCPToolCaptureRequirement: Sendable, Equatable {
             .liveCaptureSource
         case "verify_state":
             .requestedFinalScreenshot
-        case "analyze", "browser", "permissions", "sleep", "inspect_ui", "click", "type", "set_value", "select_text",
-             "action", "scroll", "press", "drag", "move", "app", "window", "menu", "clipboard", "paste",
+        case "click", "type", "press":
+            .pixelOptions
+        case "analyze", "browser", "permissions", "sleep", "inspect_ui", "set_value", "select_text",
+             "action", "scroll", "drag", "move", "app", "window", "menu", "clipboard", "paste",
              "agent", "dock", "dialog", "space", "batch":
             // A batch captures nothing itself; each step, including a final `see`, is classified on dispatch.
             .never
@@ -101,9 +105,24 @@ enum MCPToolCaptureRequirement: Sendable, Equatable {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased() != "video"
         case .requestedFinalScreenshot:
-            arguments.getBool("final_screenshot") == true
+            arguments.getBool("final_screenshot") == true || self.hasRegionPredicate(arguments)
+        case .pixelOptions:
+            ["roi", "verify", "expect_text", "expect_unchanged", "return_crop"].contains { name in
+                switch arguments.getValue(for: name) {
+                case nil, .null?, .bool(false)?: false
+                default: true
+                }
+            }
         case nil:
             nil
+        }
+    }
+
+    private static func hasRegionPredicate(_ arguments: ToolArguments) -> Bool {
+        guard case let .array(predicates)? = arguments.getValue(for: "predicates") else { return false }
+        return predicates.contains { predicate in
+            guard case let .string(kind)? = predicate.objectValue?["kind"] else { return false }
+            return kind.hasPrefix("region_")
         }
     }
 
@@ -115,8 +134,8 @@ enum MCPToolCaptureRequirement: Sendable, Equatable {
         guard requiresPixels else { return false }
         if toolName == "see",
            arguments.getString("capture_engine")?
-               .trimmingCharacters(in: .whitespacesAndNewlines)
-               .lowercased() == "classic"
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "classic"
         {
             return false
         }
@@ -377,23 +396,20 @@ public protocol MCPToolSnapshotMutationCoordinating: Sendable {
     func cancelMutation(_ scope: MCPToolSnapshotMutationScope) async -> Bool
 }
 
+@MainActor
 extension MCPToolSnapshotMutationCoordinating {
-    @MainActor
     public func prepareMutation(_: MCPToolSnapshotMutationScope) async throws {}
 
-    @MainActor
     public func prepareConcurrentMutation(_ scope: MCPToolSnapshotMutationScope) async throws {
         try await self.prepareMutation(scope)
     }
 
-    @MainActor
     public func completeMutationBarrier(
         _: MCPToolSnapshotMutationScope) throws -> MCPToolMutationBarrierCompletion?
     {
         nil
     }
 
-    @MainActor
     public func cancelMutation(_ scope: MCPToolSnapshotMutationScope) async -> Bool {
         do {
             _ = try self.completeMutationBarrier(scope)

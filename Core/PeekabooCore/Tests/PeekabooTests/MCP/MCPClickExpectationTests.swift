@@ -59,8 +59,11 @@ extension MCPClickExpectationTests {
         // The snapshot is a 2x capture of a 1000x500 pt window at (100,50): one point is two pixels.
         let snapshotImage = RegionTestImages.png(
             width: 2000, height: 1000, block: CGRect(x: 960, y: 480, width: 80, height: 40))
-        let sameArea = RegionTestImages.png(width: 120, height: 80, block: CGRect(x: 20, y: 20, width: 80, height: 40))
-        let capture = SequencedAreaCaptureService([moved ? RegionTestImages.png(width: 120, height: 80) : sameArea])
+        // "Now" is a fresh 1x capture of the same window (the snapshot's pipeline), not of the screen area, so a
+        // window on top cannot change the answer.
+        let sameWindow = RegionTestImages.png(
+            width: 1000, height: 500, block: CGRect(x: 480, y: 240, width: 40, height: 20))
+        let capture = SequencedAreaCaptureService([moved ? RegionTestImages.png(width: 1000, height: 500) : sameWindow])
         let bounds = CGRect(x: 100, y: 50, width: 1000, height: 500)
         let window = ServiceWindowInfo(
             windowID: 42, title: "VDI", bounds: bounds, index: 0,
@@ -94,6 +97,113 @@ extension MCPClickExpectationTests {
 
         #expect(response.isError == moved)
         #expect(automation.clickCalls.count == (moved ? 0 : 1))
-        #expect(capture.capturedAreas == [CGRect(x: 570, y: 280, width: 60, height: 40)])
+        #expect(capture.capturedWindowIDs == [42])
+        #expect(capture.capturedAreas.isEmpty)
+    }
+
+    /// A later see with the same output path overwrites the file. The snapshot must not compare new pixels
+    /// with themselves.
+    @Test
+    func `expect unchanged refuses when the snapshot image file was overwritten`() async throws {
+        let automation = MockAutomationService(accessibilityGranted: true)
+        let window = RegionTestImages.png(width: 1000, height: 500)
+        let capture = SequencedAreaCaptureService([window])
+        let bounds = CGRect(x: 100, y: 50, width: 1000, height: 500)
+        let info = ServiceWindowInfo(
+            windowID: 42, title: "VDI", bounds: bounds, index: 0,
+            mutationIdentity: WindowMutationIdentity(
+                windowID: 42, ownerProcessIdentifier: 111, ownerProcessStartIdentity: 7, capturedBounds: bounds))
+        let context = await MCPToolTestHelpers.makeContext(
+            automation: automation,
+            screenCapture: capture,
+            windows: PointerPolicyWindowService(window: info),
+            snapshots: InMemorySnapshotManager())
+        let snapshot = try await MCPToolTestHelpers.createSnapshot(in: context)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("expect-unchanged-\(UUID()).png")
+        try RegionTestImages.png(width: 1000, height: 500, block: CGRect(x: 480, y: 240, width: 40, height: 20))
+            .write(to: path)
+        defer { try? FileManager.default.removeItem(at: path) }
+        await snapshot.setScreenshot(
+            path: path.path,
+            metadata: CaptureMetadata(
+                size: CGSize(width: 1000, height: 500),
+                mode: .window,
+                applicationInfo: ServiceApplicationInfo(
+                    processIdentifier: 111, processStartIdentity: 7, bundleIdentifier: "com.example.vdi", name: "VDI"),
+                windowInfo: info))
+        try await MCPToolTestHelpers.publishSnapshotMetadata(snapshot, in: context)
+        // A second see writes the current screen (which matches "now") to the same path.
+        try window.write(to: path)
+
+        let response = try await ClickTool(context: context).execute(arguments: ToolArguments(raw: [
+            "coords": "600,300",
+            "foreground": true,
+            "snapshot": snapshot.id,
+            "expect_unchanged": true,
+        ]))
+
+        #expect(response.isError)
+        #expect(automation.clickCalls.isEmpty)
+    }
+
+    /// Near a display edge the read area is clipped to the display, or the capture would fail.
+    @Test
+    func `expect text reads only the part of the area on the display`() async throws {
+        let automation = MockAutomationService(accessibilityGranted: true)
+        let capture = SequencedAreaCaptureService([RegionTestImages.png()])
+        let context = await MCPToolTestHelpers.makeContext(automation: automation, screenCapture: capture)
+
+        let response = try await MCPScreenRegionProbe.$displayFramesOverride.withValue([
+            CGRect(x: 0, y: 0, width: 1000, height: 1000),
+        ]) {
+            try await MCPScreenRegionProbe.$ocrRecognizer.withValue(QueuedOCR(["Start"])) {
+                try await ClickTool(context: context).execute(arguments: ToolArguments(raw: [
+                    "coords": "990,985",
+                    "foreground": true,
+                    "expect_text": "Start",
+                ]))
+            }
+        }
+
+        #expect(!response.isError)
+        #expect(capture.capturedAreas == [CGRect(x: 910, y: 955, width: 90, height: 45)])
+    }
+
+    /// A read that fails before the click is a refusal: nothing was clicked.
+    @Test
+    func `a failed expect text read refuses without clicking`() async throws {
+        let automation = MockAutomationService(accessibilityGranted: true)
+        let capture = SequencedAreaCaptureService([RegionTestImages.png()])
+        capture.failingCaptures = [0]
+        let context = await MCPToolTestHelpers.makeContext(automation: automation, screenCapture: capture)
+
+        let response = try await ClickTool(context: context).execute(arguments: ToolArguments(raw: [
+            "coords": "500,300",
+            "foreground": true,
+            "expect_text": "Accept",
+        ]))
+
+        #expect(response.isError)
+        #expect(automation.clickCalls.isEmpty)
+        #expect(response.meta?.objectValue?["effect"] == .string("refused"))
+    }
+
+    /// The crop is optional evidence: a failed crop keeps the click's response.
+    @Test
+    func `a failed crop keeps the click response`() async throws {
+        let automation = MockAutomationService(accessibilityGranted: true)
+        let capture = SequencedAreaCaptureService([RegionTestImages.png()])
+        capture.failingCaptures = [0]
+        let context = await MCPToolTestHelpers.makeContext(automation: automation, screenCapture: capture)
+
+        let response = try await ClickTool(context: context).execute(arguments: ToolArguments(raw: [
+            "coords": "500,300",
+            "foreground": true,
+            "return_crop": true,
+        ]))
+
+        #expect(!response.isError)
+        #expect(automation.clickCalls.count == 1)
+        #expect(response.meta?.objectValue?["crop_error"] != nil)
     }
 }

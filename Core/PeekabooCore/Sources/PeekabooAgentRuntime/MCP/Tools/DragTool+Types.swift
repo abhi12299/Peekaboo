@@ -92,7 +92,8 @@ struct DragRequest {
         self.foreground = foreground
         self.fromTarget = fromTarget
         self.toTarget = toTarget
-        self.snapshotId = arguments.getString("snapshot")
+        let snapshot = arguments.getString("snapshot")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.snapshotId = snapshot?.isEmpty == false ? snapshot : nil
         self.targetApp = arguments.getString("to_app")
         self.durationOverride = durationOverride
         self.stepsOverride = stepsOverride
@@ -107,7 +108,13 @@ struct DragRequest {
                 "Invalid coordinate_space '\(rawSpace)'. Use global_display_points, image_pixels, or normalized.")
         }
         self.coordinateSpace = coordinateSpace
-        self.coordinateReference = arguments.getString("coordinate_reference") ?? self.snapshotId
+        let reference = arguments.getString("coordinate_reference")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicitReference = reference?.isEmpty == false ? reference : nil
+        // One authoritative capture: the points are mapped, guarded and delivered against the same snapshot.
+        if let explicitReference, let snapshotId = self.snapshotId, explicitReference != snapshotId {
+            throw DragToolError("snapshot and coordinate_reference must match when both are provided.")
+        }
+        self.coordinateReference = explicitReference ?? self.snapshotId
         self.allowWindowResize = arguments.getBool("allow_window_resize") == true
     }
 }

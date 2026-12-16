@@ -80,6 +80,10 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
                 maximum: 10000,
                 default: 50),
             MCPActionObservation.argumentName: MCPActionObservation.schemaProperty,
+            "roi": SchemaBuilder.string(
+                description: "Optional. Region x,y,width,height in global display points to capture before " +
+                    "and after the keys; the response reports visible_change (changed, unchanged or unavailable). " +
+                    "Evidence for pixel-only windows such as remote desktops, not verified delivery."),
             "snapshot": SchemaBuilder.string(
                 description: backgroundOnly
                     ? "Required fresh exact non-dialog snapshot for receipt-pinned background press."
@@ -96,10 +100,6 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
                     .string(description: "Optional window title (substring match) to focus before raw input."),
                 "window_index": SchemaBuilder
                     .integer(description: "Optional window index (0-based); requires app/pid."),
-                "roi": SchemaBuilder.string(
-                    description: "Optional. Region x,y,width,height in global display points to capture before " +
-                        "and after the keys; the response reports visible_change (changed or unchanged). Evidence " +
-                        "for pixel-only windows such as remote desktops, not verified delivery."),
                 "foreground": SchemaBuilder.boolean(
                     description: "Required true for targetless, app-only, or PID-only raw input; false is allowed " +
                         "only with an exact window or fresh snapshot receipt.",

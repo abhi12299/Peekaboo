@@ -10,6 +10,9 @@ import UniformTypeIdentifiers
 final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
     private var queued: [Data]
     private(set) var capturedAreas: [CGRect] = []
+    private(set) var capturedWindowIDs: [CGWindowID] = []
+    /// Zero-based indices of area captures that throw, as a capture off the display does.
+    var failingCaptures: Set<Int> = []
 
     init(_ images: [Data]) {
         self.queued = images
@@ -21,6 +24,9 @@ final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
         scale _: CaptureScalePreference) async throws -> CaptureResult
     {
         self.capturedAreas.append(rect)
+        if self.failingCaptures.contains(self.capturedAreas.count - 1) {
+            throw PeekabooError.invalidInput("The capture area is not within any display bounds")
+        }
         let image = self.queued.count > 1 ? self.queued.removeFirst() : self.queued.first ?? Data()
         return CaptureResult(imageData: image, metadata: CaptureMetadata(size: rect.size, mode: .area))
     }
@@ -42,12 +48,15 @@ final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
         throw PeekabooError.operationError(message: "unexpected window capture")
     }
 
+    /// Window captures come from the same queue, so a region read from a window image is never occluded.
     func captureWindow(
-        windowID _: CGWindowID,
+        windowID: CGWindowID,
         visualizerMode _: CaptureVisualizerMode,
         scale _: CaptureScalePreference) async throws -> CaptureResult
     {
-        throw PeekabooError.operationError(message: "unexpected window capture")
+        self.capturedWindowIDs.append(windowID)
+        let image = self.queued.count > 1 ? self.queued.removeFirst() : self.queued.first ?? Data()
+        return CaptureResult(imageData: image, metadata: CaptureMetadata(size: .zero, mode: .window))
     }
 
     func captureFrontmost(

@@ -206,7 +206,7 @@ public struct DragTool: MCPTool, MCPWindowObservingTool {
             let executionTime = Date().timeIntervalSince(startTime)
             let invalidatedSnapshotID = await MCPDesktopActionSnapshotInvalidator.invalidate(
                 uiSnapshots: self.context.uiSnapshots,
-                snapshotID: request.snapshotId,
+                snapshotID: request.snapshotId ?? request.coordinateReference,
                 outcome: actionResult.outcome)
             return try self.buildResponse(
                 from: fromPoint,

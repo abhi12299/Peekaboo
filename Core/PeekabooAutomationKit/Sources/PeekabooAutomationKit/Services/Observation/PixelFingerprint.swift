@@ -8,6 +8,11 @@ import ImageIO
 /// A 32×32 grid keeps a typed character or a moved button visible while ignoring sub-pixel noise.
 public struct PixelFingerprint: Sendable, Equatable {
     public static let defaultChangeThreshold = 0.002
+    /// One cell (1/32 of each side) that changes this much is a change, however large the region: in a big
+    /// region one typed character barely moves the mean. An 8 pt character stays above it in regions up to about
+    /// 1000 pt wide; a 1 px caret stays below it in regions wider than about 130 pt (narrower ones already count
+    /// a caret through the mean).
+    public static let cellChangeThreshold = 0.25
     public static let side = 32
 
     public let samples: [UInt8]
@@ -56,7 +61,15 @@ public struct PixelFingerprint: Sendable, Equatable {
         return Double(total) / Double(self.samples.count * 255)
     }
 
+    /// The largest difference of one cell, from 0 (same) to 1.
+    public func largestCellDifference(from other: PixelFingerprint) -> Double {
+        guard self.samples.count == other.samples.count, !self.samples.isEmpty else { return 1 }
+        let largest = zip(self.samples, other.samples).map { abs(Int($0.0) - Int($0.1)) }.max() ?? 0
+        return Double(largest) / 255
+    }
+
     public func isChanged(comparedTo other: PixelFingerprint, threshold: Double = Self.defaultChangeThreshold) -> Bool {
-        self.difference(from: other) > threshold
+        self.difference(from: other) > threshold ||
+            self.largestCellDifference(from: other) > Self.cellChangeThreshold
     }
 }

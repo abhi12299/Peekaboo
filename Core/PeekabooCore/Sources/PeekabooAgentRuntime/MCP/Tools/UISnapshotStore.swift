@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import os
 import PeekabooAutomation
@@ -19,6 +20,8 @@ actor UISnapshot {
 
     let id: String
     private(set) var screenshotPath: String?
+    /// SHA-256 of the screenshot file when it was recorded; a later write to the same path changes it.
+    private(set) var screenshotDigest: String?
     private(set) var screenshotMetadata: CaptureMetadata?
     private(set) var screenshotCoordinateContext: CaptureCoordinateContext?
     private(set) var uiElements: [UIElement] = []
@@ -26,6 +29,11 @@ actor UISnapshot {
     private(set) var lastAccessedAt: Date
     /// Cache readable from any isolation domain without `nonisolated(unsafe)` stored properties.
     private let targetCache = OSAllocatedUnfairLock(initialState: TargetCache())
+
+    nonisolated static func digest(ofFileAt path: String) -> String? {
+        guard let data = FileManager.default.contents(atPath: path) else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
 
     init(id: String = SnapshotReference.generate().rawValue, createdAt: Date = Date()) {
         self.id = id
@@ -35,6 +43,7 @@ actor UISnapshot {
 
     func setScreenshot(path: String, metadata: CaptureMetadata, context: WindowContext? = nil) {
         self.screenshotPath = path
+        self.screenshotDigest = Self.digest(ofFileAt: path)
         self.screenshotMetadata = metadata
         self.screenshotCoordinateContext = CaptureCoordinateContext(metadata: metadata, referenceID: self.id)
         self.targetCache.withLock {
@@ -293,8 +302,8 @@ actor UISnapshot {
 
     nonisolated var applicationProcessIdentity: ApplicationProcessIdentity? {
         self.targetCache.withLock { cache in
-            guard !cache.targetReceiptInvalidated else { return nil }
-            guard let processIdentifier = cache.applicationProcessId else { return nil }
+            guard !cache.targetReceiptInvalidated,
+                  let processIdentifier = cache.applicationProcessId else { return nil }
             if let windowIdentity = cache.windowMutationIdentity,
                windowIdentity.ownerProcessIdentifier == processIdentifier
             {

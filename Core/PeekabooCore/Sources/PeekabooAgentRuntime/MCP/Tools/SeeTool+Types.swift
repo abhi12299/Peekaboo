@@ -158,6 +158,9 @@ struct SeeSummaryBuilder {
 
     func isPixelOnlyWindow() async -> Bool {
         guard let metadata = await self.snapshot.screenshotMetadata, metadata.mode == .window else { return false }
+        // An ROI shows part of the window, and an empty list means detection found nothing (AX denied or cut
+        // short): neither says the whole window is pixels.
+        guard metadata.viewport == nil, !self.elements.isEmpty else { return false }
         return PixelOnlyWindowHint.applies(elements: self.elements, windowBounds: metadata.windowInfo?.bounds)
     }
 
