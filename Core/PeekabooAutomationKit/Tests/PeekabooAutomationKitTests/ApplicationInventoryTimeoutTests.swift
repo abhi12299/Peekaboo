@@ -43,7 +43,7 @@ struct ApplicationInventoryTimeoutTests {
     }
 
     @Test(arguments: [false, true])
-    func `inventory fixture rejects exhausted or cancellation pre-entry attempts`(cancel: Bool) async throws {
+    func `inventory fixture rejects exhausted or cancellation pre-entry attempts`(cancel: Bool) async {
         let attempts = AutomationTestLockedValue(0)
         let admitted = AutomationTestLockedValue(false)
         let expectedError: ApplicationInventoryFixtureError = cancel
@@ -153,7 +153,7 @@ struct ApplicationInventoryTimeoutTests {
 
     @Test
     @MainActor
-    func `PID discovery consumes the overall budget before empty inventory can be complete`() async throws {
+    func `PID discovery consumes the overall budget before empty inventory can be complete`() async {
         let clock = AutomationTestLockedValue(ContinuousClock.now)
         let service = ApplicationService(
             applicationOpenHandler: { _, _, _ in throw ApplicationInventoryFixtureError.unused },
@@ -201,6 +201,27 @@ struct ApplicationInventoryTimeoutTests {
         #expect(output.summary.counts["omittedApplications"] == 1)
         #expect(output.metadata.warnings.contains { $0.contains("changed process generation") })
         #expect(output.metadata.warnings.contains { $0.contains("Process-generation identity was unavailable") })
+    }
+
+    /// Peekaboo's own overlay renderer (the pill helper) is not an app the agent automates: app list leaves it out.
+    @Test
+    @MainActor
+    func `the overlay renderer is not listed as an app`() async throws {
+        let renderer: pid_t = 40010
+        let app: pid_t = 40011
+        let service = ApplicationService(
+            applicationOpenHandler: { _, _, _ in throw ApplicationInventoryFixtureError.unused },
+            frontmostProcessIdentifierProvider: { nil },
+            processStartIdentityProvider: { _ in 80 },
+            runningApplicationProcessIdentifiersProvider: { [renderer, app] },
+            applicationWindowCatalogProvider: { [] },
+            applicationMetadataProvider: { pid, _, _ in Self.metadata(name: "App \(pid)") })
+
+        let output = try await PhantomCursorEndpoint.$overlayOwnersOverride.withValue([renderer]) {
+            try await service.listApplications()
+        }
+
+        #expect(output.data.applications.map(\.processIdentifier) == [app])
     }
 
     @Test
@@ -394,7 +415,7 @@ struct ApplicationInventoryTimeoutTests {
 
     @Test
     @MainActor
-    func `cancelled global inventory publishes no partial result`() async throws {
+    func `cancelled global inventory publishes no partial result`() async {
         let started = ApplicationInventoryGate()
         let service = ApplicationService(
             applicationOpenHandler: { _, _, _ in throw ApplicationInventoryFixtureError.unused },
@@ -501,7 +522,7 @@ struct ApplicationInventoryTimeoutTests {
 
     @Test
     @MainActor
-    func `overall deadline refuses an inventory that cannot finish observation`() async throws {
+    func `overall deadline refuses an inventory that cannot finish observation`() async {
         let processIdentifiers = Array(46001...46128).map(pid_t.init)
         let service = ApplicationService(
             applicationOpenHandler: { _, _, _ in throw ApplicationInventoryFixtureError.unused },
@@ -646,7 +667,7 @@ struct ApplicationInventoryTimeoutTests {
     }
 
     @Test
-    func `cancelled noncooperative metadata returns while detached lane finishes later`() async throws {
+    func `cancelled noncooperative metadata returns while detached lane finishes later`() async {
         let gate = ApplicationInventoryBlockingGate()
         let task = Task {
             try await DetachedApplicationMetadataCoordinator.run(

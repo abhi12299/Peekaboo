@@ -340,7 +340,12 @@ extension MCPToolContext {
         tool: any MCPTool,
         arguments: ToolArguments) async throws -> ToolResponse
     {
-        try await MCPActivityIndicator.around(toolName: tool.name, arguments: arguments) {
+        let snapshotApp: (String) async -> String? = { await self.uiSnapshots.getSnapshot(id: $0)?.applicationName }
+        return try await MCPActivityIndicator.around(
+            toolName: tool.name,
+            arguments: arguments,
+            snapshotApp: snapshotApp)
+        {
             guard let observing = tool as? any MCPWindowObservingTool else {
                 return try await self.executeWithoutObservation(tool: tool, arguments: arguments)
             }
@@ -1330,8 +1335,7 @@ extension MCPToolContext {
                         merging: externalFields,
                         outcome: downgraded))
             }
-            guard !projection.outcome.isAccepted(by: .confirmedOrDispatched) else { return response }
-            guard !response.isError else { return response }
+            guard !projection.outcome.isAccepted(by: .confirmedOrDispatched), !response.isError else { return response }
             return ToolResponse.error(
                 "The \(toolName) mutation returned a non-success canonical outcome.",
                 meta: response.meta)

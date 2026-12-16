@@ -191,7 +191,7 @@ enum DragWindowChrome {
         list.compactMap { info in
             guard let layer = info[kCGWindowLayer as String] as? Int,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  (info[kCGWindowName as String] as? String) != PhantomCursorEndpoint.windowTitle,
+                  !PhantomCursorEndpoint.isOverlayWindow(info),
                   let number = info[kCGWindowNumber as String] as? Int,
                   let boundsInfo = info[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: boundsInfo as CFDictionary),

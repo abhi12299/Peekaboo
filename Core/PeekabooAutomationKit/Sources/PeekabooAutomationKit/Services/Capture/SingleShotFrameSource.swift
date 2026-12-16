@@ -34,8 +34,8 @@ final class SingleShotFrameSource: CaptureFrameSource {
         let scalePlan = Self.scalePlan(for: display, preference: request.scale)
         let scaleFactor = scalePlan.outputScale
 
-        // Phantom cursor overlays (any agent's) must never appear in the agent's own captures.
-        let filter = await SCContentFilter(display: display, excludingWindows: Self.phantomCursorWindows())
+        // Peekaboo overlays (any agent's pill or phantom cursor) must never appear in the agent's own captures.
+        let filter = try await Self.overlayExcludingFilter(display: display)
         let config = SCStreamConfiguration()
         config.sourceRect = sourceRect
         config.width = Int(sourceRect.width * scaleFactor)
@@ -86,14 +86,25 @@ final class SingleShotFrameSource: CaptureFrameSource {
             frameWidth: display.frame.width)
     }
 
-    /// Live phantom cursor windows to exclude. Costs one window-list read when no cursor exists.
-    static func phantomCursorWindows() async -> [SCWindow] {
-        let ids = PhantomCursorEndpoint.liveOverlayWindowIDs()
-        guard !ids.isEmpty,
-              let content = try? await ScreenCaptureKitCaptureGate.shareableContent(
-                  excludingDesktopWindows: true,
-                  onScreenWindowsOnly: true)
-        else { return [] }
-        return content.windows.filter { ids.contains($0.windowID) }
+    /// A display filter that excludes every overlay renderer process (its windows on screen now and any it orders
+    /// in later). Costs one window-list read when no renderer exists. Refuses when a renderer cannot be excluded.
+    static func overlayExcludingFilter(display: SCDisplay) async throws -> SCContentFilter {
+        let owners = PhantomCursorEndpoint.liveOverlayOwnerPIDs()
+        guard !owners.isEmpty else { return SCContentFilter(display: display, excludingWindows: []) }
+        let content = try? await ScreenCaptureKitCaptureGate.shareableContent(
+            excludingDesktopWindows: true,
+            onScreenWindowsOnly: false)
+        guard let content,
+              let excluded = PhantomCursorEndpoint.applicationsToExclude(
+                  overlayOwners: owners,
+                  listedApplications: Set(content.applications.map(\.processID)))
+        else {
+            throw OperationError.captureFailed(
+                reason: "Peekaboo's overlay (the activity pill) could not be excluded from the capture; try again.")
+        }
+        return SCContentFilter(
+            display: display,
+            excludingApplications: content.applications.filter { excluded.contains($0.processID) },
+            exceptingWindows: [])
     }
 }

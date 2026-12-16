@@ -10,7 +10,9 @@ protocol ActivityPillSurface: AnyObject {
 }
 
 /// Shows "Peekaboo is active" while any action runs and hides it `linger` seconds after the last one ends.
-/// A watchdog hides it if an action never reports its end (for example, the server was killed mid-action).
+/// Each action has an ID: an end closes only its own action, and each action has its own watchdog, so an action
+/// that never reports its end (the server was killed mid-action) expires alone. The text names the app of the
+/// most recent running action that has one.
 @MainActor
 final class ActivityPillController {
     static let linger: TimeInterval = 1.5
@@ -26,14 +28,20 @@ final class ActivityPillController {
 
     typealias Schedule = @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Cancellation
 
+    private struct Action {
+        let order: Int
+        let label: String?
+        let watchdog: Cancellation
+    }
+
     private let surface: any ActivityPillSurface
     private let schedule: Schedule
-    private var running = 0
+    private var actions: [String: Action] = [:]
+    private var nextOrder = 0
     private var hideWork: Cancellation?
-    private var watchdogWork: Cancellation?
 
     var isRunning: Bool {
-        self.running > 0
+        !self.actions.isEmpty
     }
 
     init(surface: any ActivityPillSurface, schedule: @escaping Schedule) {
@@ -41,34 +49,46 @@ final class ActivityPillController {
         self.schedule = schedule
     }
 
-    func begin(label: String?) {
-        self.running += 1
+    /// Starts action `id`, or refreshes its watchdog when it is already running.
+    func begin(id: String, label: String?) {
         self.hideWork?.cancel()
         self.hideWork = nil
-        self.watchdogWork?.cancel()
-        self.watchdogWork = self.schedule(Self.watchdog) { [weak self] in
-            self?.running = 0
-            self?.surface.hide()
+        let previous = self.actions[id]
+        previous?.watchdog.cancel()
+        let watchdog = self.schedule(Self.watchdog) { [weak self] in
+            self?.finish(id)
         }
-        let label = label?.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48)
-        self.surface.show(text: label.map { $0.isEmpty ? Self.title : "\(Self.title) · \($0)" } ?? Self.title)
+        let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.nextOrder += 1
+        self.actions[id] = Action(
+            order: previous?.order ?? self.nextOrder,
+            label: trimmed.flatMap { $0.isEmpty ? nil : String($0.prefix(48)) },
+            watchdog: watchdog)
+        self.surface.show(text: self.text)
     }
 
-    func end() {
-        self.running = max(0, self.running - 1)
-        guard self.running == 0 else { return }
-        self.watchdogWork?.cancel()
-        self.watchdogWork = nil
-        self.hideWork?.cancel()
-        self.hideWork = self.schedule(Self.linger) { [weak self] in
-            self?.surface.hide()
+    /// Ends action `id`; an unknown or already expired ID changes nothing.
+    func end(id: String) {
+        self.finish(id)
+    }
+
+    private func finish(_ id: String) {
+        guard let action = self.actions.removeValue(forKey: id) else { return }
+        action.watchdog.cancel()
+        if self.actions.isEmpty {
+            self.hideWork?.cancel()
+            self.hideWork = self.schedule(Self.linger) { [weak self] in
+                guard let self, self.actions.isEmpty else { return }
+                self.surface.hide()
+            }
+        } else {
+            self.surface.show(text: self.text)
         }
     }
 
-    /// Hides at once, for example before a capture engine that cannot exclude windows.
-    func hideNow() {
-        self.hideWork?.cancel()
-        self.surface.hide()
+    private var text: String {
+        let label = self.actions.values.filter { $0.label != nil }.max { $0.order < $1.order }?.label
+        return label.map { "\(Self.title) · \($0)" } ?? Self.title
     }
 
     static func dispatchSchedule(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> Cancellation {
@@ -94,21 +114,25 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         static let topGap: CGFloat = 6
     }
 
-    private let panel = ActivityPillPanelSurface.makePanel()
-    private let text = NSTextField(labelWithString: "")
+    let panel = ActivityPillPanelSurface.makePanel()
+    private let pill = CALayer()
+    /// A layer, not a text field: it adds no accessibility element (the cursor's label is drawn the same way).
+    private let text = CATextLayer()
+    private let font = NSFont.systemFont(ofSize: 12, weight: .medium)
 
     init() {
-        let pill = CALayer()
-        pill.backgroundColor = NSColor(srgbRed: 0.067, green: 0.075, blue: 0.094, alpha: 0.88).cgColor
-        pill.borderColor = PhantomCursorRenderer.Palette.accent.cgColor
-        pill.borderWidth = 1
-        pill.cornerRadius = Metrics.height / 2
-        pill.frame = CGRect(x: 0, y: 0, width: 10, height: Metrics.height)
-        self.panel.rootLayer?.addSublayer(pill)
-        self.text.font = .systemFont(ofSize: 12, weight: .medium)
-        self.text.textColor = .white
-        self.text.alignment = .center
-        self.panel.contentView?.addSubview(self.text)
+        self.pill.backgroundColor = NSColor(srgbRed: 0.067, green: 0.075, blue: 0.094, alpha: 0.88).cgColor
+        self.pill.borderColor = PhantomCursorRenderer.Palette.accent.cgColor
+        self.pill.borderWidth = 1
+        self.pill.cornerRadius = Metrics.height / 2
+        self.pill.frame = CGRect(x: 0, y: 0, width: 10, height: Metrics.height)
+        self.text.font = self.font
+        self.text.fontSize = self.font.pointSize
+        self.text.foregroundColor = NSColor.white.cgColor
+        self.text.alignmentMode = .center
+        self.text.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
+        self.pill.addSublayer(self.text)
+        self.panel.rootLayer?.addSublayer(self.pill)
     }
 
     static func makePanel() -> PhantomCursorPanel {
@@ -120,22 +144,25 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
     }
 
     func show(text: String) {
-        self.text.stringValue = text
-        self.text.sizeToFit()
-        let width = ceil(self.text.frame.width) + Metrics.padding * 2
+        let textSize = (text as NSString).size(withAttributes: [.font: self.font])
+        let width = ceil(textSize.width) + Metrics.padding * 2
         guard let screen = NSScreen.screens.first else { return }
         let frame = NSRect(
             x: screen.frame.midX - width / 2,
             y: screen.visibleFrame.maxY - Metrics.height - Metrics.topGap,
             width: width,
             height: Metrics.height)
-        self.panel.setFrame(frame, display: false)
-        self.panel.rootLayer?.sublayers?.first?.frame = CGRect(origin: .zero, size: frame.size)
-        self.text.frame = NSRect(
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        self.text.string = text
+        self.pill.frame = CGRect(origin: .zero, size: frame.size)
+        self.text.frame = CGRect(
             x: 0,
-            y: (Metrics.height - self.text.frame.height) / 2,
+            y: (Metrics.height - ceil(textSize.height)) / 2,
             width: width,
-            height: self.text.frame.height)
+            height: ceil(textSize.height))
+        CATransaction.commit()
+        self.panel.setFrame(frame, display: false)
         self.panel.orderFrontRegardless()
     }
 

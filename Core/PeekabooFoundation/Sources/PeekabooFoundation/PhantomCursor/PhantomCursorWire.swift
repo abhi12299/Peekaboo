@@ -17,10 +17,11 @@ public struct PhantomCursorRequest: Codable, Sendable, Equatable {
         /// Hide the cursor, for example while the real pointer is driven in the foreground.
         case hide
         case ping
-        /// An action that reads or drives the desktop started; show the activity pill. `label` names the target
-        /// app. The reply is sent once the pill is on screen.
+        /// An action that reads or drives the desktop started; show the activity pill. `activityID` names the
+        /// action (a repeated begin refreshes its watchdog), `label` the target app. The reply is sent once the
+        /// pill is on screen.
         case activityBegin
-        /// That action ended; the pill hides shortly after the last one.
+        /// Action `activityID` ended; the pill hides shortly after the last one.
         case activityEnd
     }
 
@@ -36,13 +37,15 @@ public struct PhantomCursorRequest: Codable, Sendable, Equatable {
     public var target: PhantomCursorRect?
     public var click: Click?
     public var label: String?
+    public var activityID: String?
 
     public init(
         kind: Kind,
         point: CGPoint? = nil,
         target: CGRect? = nil,
         click: Click? = nil,
-        label: String? = nil)
+        label: String? = nil,
+        activityID: String? = nil)
     {
         self.kind = kind
         self.x = point.map { Double($0.x) }
@@ -50,6 +53,7 @@ public struct PhantomCursorRequest: Codable, Sendable, Equatable {
         self.target = target.map(PhantomCursorRect.init)
         self.click = click
         self.label = label
+        self.activityID = activityID
     }
 
     public var point: CGPoint? {
@@ -112,14 +116,23 @@ public enum PhantomCursorEndpoint {
         return String(label.prefix(48))
     }
 
-    /// The system `screencapture` tool cannot exclude windows, so live overlays are hidden before it runs
-    /// whenever this process may show one: the phantom cursor (opt-in) or the activity pill (on by default).
-    public static func shouldHideOverlaysBeforeSystemCapture(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        liveOverlayCount: Int) -> Bool
+    /// The system `screencapture` tool cannot exclude windows, so it may run only while no overlay renderer
+    /// exists. Overlays are never hidden for a capture: that would hide the pill mid-action, and a hide cannot
+    /// reach another process's renderer.
+    public static func classicCaptureAllowed(overlayOwners: Set<pid_t>) -> Bool {
+        overlayOwners.isEmpty
+    }
+
+    /// The renderer processes a ScreenCaptureKit capture excludes: every overlay owner, which also covers a pill
+    /// it orders in after the filter is built. nil when one cannot be excluded (the listing failed or misses it):
+    /// the capture is then refused.
+    public static func applicationsToExclude(
+        overlayOwners: Set<pid_t>,
+        listedApplications: Set<pid_t>?) -> Set<pid_t>?
     {
-        guard liveOverlayCount > 0 else { return false }
-        return self.isEnabled(environment) || ActivityIndicatorEndpoint.isEnabled(environment)
+        guard !overlayOwners.isEmpty else { return [] }
+        guard let listedApplications, overlayOwners.isSubset(of: listedApplications) else { return nil }
+        return overlayOwners
     }
 
     /// Per-user temporary directory; short enough for `sun_path`.
@@ -144,10 +157,43 @@ public enum PhantomCursorEndpoint {
         return self.overlayWindowIDs(in: windows)
     }
 
+    /// Test seam: the live overlay owners.
+    @TaskLocal public static var overlayOwnersOverride: Set<pid_t>?
+
+    /// Processes that own an overlay window, on screen or not: every live renderer (all owners).
+    public static func liveOverlayOwnerPIDs() -> Set<pid_t> {
+        if let overlayOwnersOverride { return overlayOwnersOverride }
+        guard let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]
+        else { return [] }
+        return self.overlayOwnerPIDs(in: windows)
+    }
+
+    /// Process name of the renderer host (the `peekaboo` binary).
+    public static let hostProcessName = "peekaboo"
+
+    /// True for a Peekaboo overlay window (phantom cursor or activity pill): its title, or, where titles are hidden
+    /// (a process without Screen Recording reads none), the renderer process as owner above the normal layer.
+    public static func isOverlayWindow(_ window: [String: Any]) -> Bool {
+        if let title = window[kCGWindowName as String] as? String { return title == self.windowTitle }
+        let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+        return layer != 0 && (window[kCGWindowOwnerName as String] as? String) == self.hostProcessName
+    }
+
+    /// Owner PIDs of the Peekaboo overlay windows in a window list.
+    public static func overlayOwnerPIDs(in windows: [[String: Any]]) -> Set<pid_t> {
+        var pids = Set<pid_t>()
+        for window in windows where self.isOverlayWindow(window) {
+            if let owner = window[kCGWindowOwnerPID as String] as? NSNumber {
+                pids.insert(owner.int32Value)
+            }
+        }
+        return pids
+    }
+
     /// IDs of the windows titled as Peekaboo overlays (phantom cursor and activity pill) in a window list.
     public static func overlayWindowIDs(in windows: [[String: Any]]) -> Set<CGWindowID> {
         var ids = Set<CGWindowID>()
-        for window in windows where (window[kCGWindowName as String] as? String) == self.windowTitle {
+        for window in windows where self.isOverlayWindow(window) {
             if let number = window[kCGWindowNumber as String] as? NSNumber {
                 ids.insert(number.uint32Value)
             }

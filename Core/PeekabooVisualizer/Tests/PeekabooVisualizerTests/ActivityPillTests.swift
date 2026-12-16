@@ -13,19 +13,23 @@ struct ActivityPillTests {
         let clock = ManualPillClock()
         let pill = ActivityPillController(surface: surface, schedule: clock.schedule)
 
-        pill.begin(label: "Windows App")
-        pill.begin(label: nil)
-        pill.end()
-        #expect(surface.events == ["show Peekaboo is active · Windows App", "show Peekaboo is active"])
-        #expect(clock.pending.map(\.delay) == [ActivityPillController.watchdog])
+        pill.begin(id: "a", label: "Windows App")
+        pill.begin(id: "b", label: nil)
+        pill.end(id: "a")
+        #expect(surface.events == [
+            "show Peekaboo is active · Windows App",
+            "show Peekaboo is active · Windows App",
+            "show Peekaboo is active",
+        ])
+        #expect(!clock.pending.contains { $0.delay == ActivityPillController.linger })
 
-        pill.end()
+        pill.end(id: "b")
         #expect(clock.pending.map(\.delay) == [ActivityPillController.linger])
-        pill.begin(label: "Notes")
-        #expect(clock.pending.map(\.delay) == [ActivityPillController.watchdog])
+        pill.begin(id: "c", label: "Notes")
+        #expect(!clock.pending.contains { $0.delay == ActivityPillController.linger })
         #expect(surface.events.last == "show Peekaboo is active · Notes")
 
-        pill.end()
+        pill.end(id: "c")
         clock.fireAll()
         #expect(surface.events.last == "hide")
     }
@@ -36,10 +40,62 @@ struct ActivityPillTests {
         let clock = ManualPillClock()
         let pill = ActivityPillController(surface: surface, schedule: clock.schedule)
 
-        pill.begin(label: nil)
+        pill.begin(id: "a", label: nil)
         #expect(clock.pending.map(\.delay) == [ActivityPillController.watchdog])
         clock.fireAll()
+        #expect(!pill.isRunning)
+        clock.fireAll()
         #expect(surface.events.last == "hide")
+    }
+
+    /// An end only closes its own action: a late end after its action expired, or an end whose begin never
+    /// arrived, cannot hide the pill while another action runs.
+    @Test
+    func `a late or unknown end does not end another action`() {
+        let surface = FakePillSurface()
+        let clock = ManualPillClock()
+        let pill = ActivityPillController(surface: surface, schedule: clock.schedule)
+
+        pill.begin(id: "a", label: nil)
+        clock.fireAll()
+        pill.begin(id: "b", label: nil)
+        pill.end(id: "a")
+        pill.end(id: "never-began")
+
+        #expect(pill.isRunning)
+        #expect(!clock.pending.contains { $0.delay == ActivityPillController.linger })
+        #expect(surface.events.last == "show Peekaboo is active")
+    }
+
+    /// Each action has its own watchdog; a new action does not refresh an older one that lost its end.
+    @Test
+    func `each action expires on its own`() {
+        let surface = FakePillSurface()
+        let clock = ManualPillClock()
+        let pill = ActivityPillController(surface: surface, schedule: clock.schedule)
+
+        pill.begin(id: "a", label: nil)
+        let first = clock.pending
+        pill.begin(id: "b", label: nil)
+        pill.end(id: "b")
+        for item in first { item.work() }
+
+        #expect(!pill.isRunning)
+    }
+
+    /// A begin again for a running action (a long tool refreshing itself) keeps one watchdog, restarted.
+    @Test
+    func `a repeated begin refreshes the action's watchdog`() {
+        let surface = FakePillSurface()
+        let clock = ManualPillClock()
+        let pill = ActivityPillController(surface: surface, schedule: clock.schedule)
+
+        pill.begin(id: "a", label: "Notes")
+        pill.begin(id: "a", label: "Notes")
+
+        #expect(clock.pending.map(\.delay) == [ActivityPillController.watchdog])
+        pill.end(id: "a")
+        #expect(clock.pending.map(\.delay) == [ActivityPillController.linger])
     }
 
     @Test
@@ -55,6 +111,50 @@ struct ActivityPillTests {
         #expect(panel.collectionBehavior.contains(.fullScreenAuxiliary))
         #expect(panel.sharingType == .none)
         #expect(!panel.isVisible)
+    }
+}
+
+extension ActivityPillTests {
+    /// Hiding the phantom cursor (before a foreground click) must leave the pill alone: the user needs it most
+    /// while the real pointer moves.
+    @Test
+    func `a cursor hide leaves the pill up`() {
+        let surface = FakePillSurface()
+        let renderer = PhantomCursorRenderer(makePill: {
+            ActivityPillController(surface: surface, schedule: ManualPillClock().schedule)
+        })
+
+        renderer.handle(PhantomCursorRequest(kind: .activityBegin, activityID: "a")) { _ in }
+        renderer.handle(PhantomCursorRequest(kind: .hide)) { _ in }
+
+        #expect(!surface.events.contains("hide"))
+        #expect(renderer.isPillActive)
+    }
+
+    /// The pill's text is drawn in a layer, so the helper exposes no accessibility element under the menu bar
+    /// that an accessibility hit test could return in place of the app below.
+    @Test
+    func `the pill exposes no accessibility element`() {
+        let surface = ActivityPillPanelSurface()
+
+        #expect(surface.panel.contentView?.subviews.isEmpty == true)
+        #expect((surface.panel.contentView?.accessibilityChildren() ?? []).isEmpty)
+        #expect(!surface.panel.isVisible)
+    }
+
+    /// With only the phantom cursor in use, the pill's panel is never made.
+    @Test
+    func `the pill is made only when an action begins`() {
+        var made = 0
+        let renderer = PhantomCursorRenderer(makePill: {
+            made += 1
+            return ActivityPillController(surface: FakePillSurface(), schedule: ManualPillClock().schedule)
+        })
+
+        renderer.handle(PhantomCursorRequest(kind: .hide)) { _ in }
+        _ = renderer.isPillActive
+
+        #expect(made == 0)
     }
 }
 

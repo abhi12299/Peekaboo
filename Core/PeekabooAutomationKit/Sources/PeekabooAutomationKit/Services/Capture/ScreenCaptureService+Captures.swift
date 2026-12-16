@@ -4,14 +4,16 @@ import PeekabooFoundation
 
 @MainActor
 extension ScreenCaptureService {
-    /// The classic engine shells out to `screencapture`, which cannot exclude windows, so this process's own
-    /// overlays (phantom cursor, activity pill) are hidden first; they reappear on the next action.
-    /// ScreenCaptureKit captures exclude every live overlay window as well. Costs one window-list read.
-    static func hidePhantomCursorBeforeDesktopCapture() async {
-        guard PhantomCursorEndpoint.shouldHideOverlaysBeforeSystemCapture(
-            liveOverlayCount: PhantomCursorEndpoint.liveOverlayWindowIDs().count)
-        else { return }
-        await PhantomCursorClient.send(PhantomCursorRequest(kind: .hide), timeout: 0.2, spawnIfNeeded: false)
+    /// The classic engine shells out to `screencapture`, which cannot exclude windows. While any Peekaboo overlay
+    /// renderer exists (the activity pill or a phantom cursor, of any process), it refuses, so the fallback runner
+    /// uses ScreenCaptureKit, which excludes them. Overlays are never hidden for a capture.
+    nonisolated static func requireClassicCaptureCanExcludeOverlays() throws {
+        guard PhantomCursorEndpoint.classicCaptureAllowed(overlayOwners: PhantomCursorEndpoint.liveOverlayOwnerPIDs())
+        else {
+            throw OperationError.captureFailed(
+                reason: "The classic screencapture engine cannot exclude Peekaboo's overlay (the activity pill). " +
+                    "Use the ScreenCaptureKit engine, or set PEEKABOO_ACTIVITY_INDICATOR=0.")
+        }
     }
 
     func captureScreenImpl(
@@ -36,8 +38,7 @@ extension ScreenCaptureService {
                         visualizerMode: visualizerMode,
                         scale: scale)
                 case .legacy:
-                    // Only the system screencapture tool cannot exclude overlays; ScreenCaptureKit excludes them.
-                    await Self.hidePhantomCursorBeforeDesktopCapture()
+                    try Self.requireClassicCaptureCanExcludeOverlays()
                     return try await self.legacyOperator.captureScreen(
                         displayIndex: displayIndex,
                         correlationId: correlationId,
@@ -155,7 +156,7 @@ extension ScreenCaptureService {
                         correlationId: correlationId,
                         scale: scale)
                 case .legacy:
-                    await Self.hidePhantomCursorBeforeDesktopCapture()
+                    try Self.requireClassicCaptureCanExcludeOverlays()
                     return try await self.legacyOperator.captureArea(
                         rect,
                         correlationId: correlationId,

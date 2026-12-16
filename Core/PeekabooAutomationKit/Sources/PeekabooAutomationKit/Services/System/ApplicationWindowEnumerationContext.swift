@@ -157,7 +157,8 @@ struct WindowEnumerationContext {
 
         for windowInfo in windowList {
             guard let ownerPID = windowInfo[kCGWindowOwnerPID as String] as? pid_t,
-                  ownerPID == self.app.processIdentifier
+                  ownerPID == self.app.processIdentifier,
+                  !PhantomCursorEndpoint.isOverlayWindow(windowInfo)
             else {
                 continue
             }

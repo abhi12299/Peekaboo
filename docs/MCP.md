@@ -173,10 +173,16 @@ Activity indicator:
 
 - While `peekaboo mcp` runs a tool that reads or drives the desktop (see, image, capture, click, type, press,
   paste, scroll, drag, ...), a small "Peekaboo is active · <app>" pill shows at the top centre of the main screen.
-  It hides 1.5 s after the last action. It takes no focus, lets clicks through, shows on every Space and over
-  full-screen apps, and is drawn by the same hidden helper process as the phantom cursor. Peekaboo's own
-  screenshots exclude it (ScreenCaptureKit captures leave it out; the system `screencapture` fallback hides it
-  first).
+  It hides 1.5 s after the last action; each call refreshes itself while it runs, and a call whose end is lost
+  expires after 120 s. It takes no focus, lets clicks through, adds no accessibility element, shows on every Space
+  and over full-screen apps, and is drawn by the same hidden helper process as the phantom cursor. The helper and
+  its panels are left out of app and window lists and of the covered-target check.
+- Peekaboo's own screenshots never contain it. ScreenCaptureKit screen and area captures exclude every overlay
+  helper process (also a pill that appears during the capture) and refuse when one cannot be excluded. The
+  system `screencapture` engine (tried first in `auto` mode) cannot exclude windows, so it refuses while any
+  overlay helper runs and the capture uses ScreenCaptureKit. With `PEEKABOO_CAPTURE_ENGINE=classic` such a
+  capture fails; the pill is never hidden for a capture.
+- A helper that cannot start is not retried for 60 s, so it costs one wait, not one per tool call.
 - `PEEKABOO_ACTIVITY_INDICATOR=0`: turn the pill off.
 
 ## Verify client setup

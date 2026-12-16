@@ -163,11 +163,14 @@ extension ApplicationService {
         let windowCatalogProvider = self.applicationWindowCatalogProvider
         let generationProvider = self.processStartIdentityProvider
         let identityObservationProvider = self.mutationIdentityObservationProvider
+        // Peekaboo's own overlay renderers (the pill and cursor helper) are not apps to automate. Read here: the
+        // worker below runs outside this task.
+        let overlayRenderers = PhantomCursorEndpoint.liveOverlayOwnerPIDs()
         let candidates = try await self.applicationInventoryWorker.run(
             seconds: self.remainingInventoryTime(until: overallDeadline))
         {
             let processIdentifiers = Array(Set(processIdentifiersProvider()))
-                .filter { $0 > 0 }
+                .filter { $0 > 0 && !overlayRenderers.contains($0) }
             let frontmostProcessIdentifier = frontmostProvider()
             let windowCatalog = windowCatalogProvider()
             let windowsByProcessIdentifier = Dictionary(grouping: windowCatalog ?? [], by: \.ownerPID)
@@ -617,12 +620,10 @@ extension ApplicationService {
         }
     }
 
-    @MainActor
     private func getWindowCount(for app: NSRunningApplication, processIdentifier: pid_t) -> Int {
         self.getWindowIdentities(for: app, processIdentifier: processIdentifier).count
     }
 
-    @MainActor
     private func getWindowIdentities(for app: NSRunningApplication, processIdentifier: pid_t) -> [WindowIdentityInfo] {
         let cgWindows = self.windowIdentityService.getWindows(for: app, processIdentifier: processIdentifier)
         if cgWindows.isEmpty {

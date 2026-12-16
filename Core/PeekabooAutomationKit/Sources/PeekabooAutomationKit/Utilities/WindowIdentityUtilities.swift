@@ -3,6 +3,7 @@ import AXorcist
 import CoreGraphics
 import Foundation
 import os.log
+import PeekabooFoundation
 
 /// Thin wrapper around AXorcist's AXWindowResolver to keep Peekaboo APIs stable
 /// while de-duplicating AX/CG window logic.
@@ -371,7 +372,9 @@ public final class WindowIdentityService {
     }
 
     private nonisolated static func windowIdentityInfo(from window: [String: Any]) -> WindowIdentityInfo? {
-        guard let windowID = self.windowID(from: window),
+        // Peekaboo's overlay panels (pill, phantom cursor) are not windows to automate.
+        guard !PhantomCursorEndpoint.isOverlayWindow(window),
+              let windowID = self.windowID(from: window),
               let ownerPID = self.ownerPID(from: window)
         else {
             return nil

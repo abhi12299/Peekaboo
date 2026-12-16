@@ -85,13 +85,18 @@ final class PhantomCursorRenderer {
 
     private(set) var lastActivity = Date()
 
-    private lazy var pill = ActivityPillController(
-        surface: ActivityPillPanelSurface(),
-        schedule: ActivityPillController.dispatchSchedule)
+    private let makePill: () -> ActivityPillController
+    private var madePill: ActivityPillController?
+    private var pill: ActivityPillController {
+        if let madePill { return madePill }
+        let pill = self.makePill()
+        self.madePill = pill
+        return pill
+    }
 
-    /// True while an action is running, so the host does not exit under it.
+    /// True while an action is running, so the host does not exit under it. Never makes the pill.
     var isPillActive: Bool {
-        self.pill.isRunning
+        self.madePill?.isRunning ?? false
     }
 
     private struct Motion {
@@ -101,7 +106,10 @@ final class PhantomCursorRenderer {
         let completion: (() -> Void)?
     }
 
-    init() {
+    init(makePill: @escaping () -> ActivityPillController = {
+        ActivityPillController(surface: ActivityPillPanelSurface(), schedule: ActivityPillController.dispatchSchedule)
+    }) {
+        self.makePill = makePill
         let effectLevel = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
         let cursorLevel = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
         self.cursorPanel = PhantomCursorPanel(
@@ -124,14 +132,14 @@ final class PhantomCursorRenderer {
             reply(PhantomCursorReply(ok: true))
         case .activityBegin:
             // The pill is ordered in before the reply, so a capture that follows already sees and excludes it.
-            self.pill.begin(label: request.label)
+            self.pill.begin(id: request.activityID ?? "", label: request.label)
             reply(PhantomCursorReply(ok: true))
         case .activityEnd:
-            self.pill.end()
+            self.madePill?.end(id: request.activityID ?? "")
             reply(PhantomCursorReply(ok: true))
         case .hide:
+            // The cursor only: the pill stays up while its actions run.
             self.hide()
-            self.pill.hideNow()
             reply(PhantomCursorReply(ok: true))
         case .move:
             guard let point = request.point else {

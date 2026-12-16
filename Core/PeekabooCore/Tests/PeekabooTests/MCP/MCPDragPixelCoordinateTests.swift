@@ -136,6 +136,28 @@ struct MCPDragPixelCoordinateTests {
         #expect(DragWindowChrome.liveWindows(from: list).map(\.windowID) == [3])
     }
 
+    /// The pill and cursor panels never count as windows in front of a target, even where the window title is
+    /// hidden (a server without Screen Recording): the renderer owner is recognized instead.
+    @Test
+    func `the visible window list skips Peekaboo overlays without a title`() {
+        let list: [[String: Any]] = [
+            [
+                kCGWindowLayer as String: 102,
+                kCGWindowNumber as String: 5,
+                kCGWindowOwnerName as String: "peekaboo",
+                kCGWindowBounds as String: ["X": 600, "Y": 40, "Width": 200, "Height": 26],
+            ],
+            [
+                kCGWindowLayer as String: 0,
+                kCGWindowNumber as String: 3,
+                kCGWindowOwnerName as String: "Mail",
+                kCGWindowBounds as String: ["X": 100, "Y": 30, "Width": 1000, "Height": 500],
+            ],
+        ]
+
+        #expect(DragWindowChrome.visibleWindows(from: list).map(\.windowID) == [3])
+    }
+
     @Test
     func `a display-filling window does not hide the window under it from the guard`() async throws {
         let automation = MockAutomationService(accessibilityGranted: true)

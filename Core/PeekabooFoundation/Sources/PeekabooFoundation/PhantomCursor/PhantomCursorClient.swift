@@ -30,13 +30,16 @@ public enum PhantomCursorClient {
 
         var fd = PhantomCursorSocket.connect(path: path)
         if fd == nil {
-            guard spawnIfNeeded, self.spawnHost(owner: owner) else { return false }
+            // After a failed start, calls neither spawn nor wait until the cool-down ends.
+            guard spawnIfNeeded, self.state.maySpawn(), self.spawnHost(owner: owner) else { return false }
             while fd == nil, Date() < deadline {
                 usleep(15000)
                 fd = PhantomCursorSocket.connect(path: path)
             }
+            if fd == nil { self.state.recordFailure() }
         }
         guard let fd else { return false }
+        self.state.recordSuccess()
         defer { close(fd) }
 
         let remaining = deadline.timeIntervalSinceNow
@@ -52,8 +55,11 @@ public enum PhantomCursorClient {
     /// Starts the renderer host unless one was started moments ago (the host itself enforces a single
     /// instance per owner through a lock file, so a racing duplicate exits immediately).
     private static func spawnHost(owner: pid_t) -> Bool {
+        guard let executable = self.hostExecutablePath() else {
+            self.state.recordFailure()
+            return false
+        }
         guard self.state.claimSpawn() else { return true }
-        guard let executable = self.hostExecutablePath() else { return false }
 
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
@@ -80,7 +86,10 @@ public enum PhantomCursorClient {
 
         var pid: pid_t = 0
         let result = posix_spawn(&pid, executable, &actions, &attributes, argv, envp)
-        guard result == 0 else { return false }
+        guard result == 0 else {
+            self.state.recordFailure()
+            return false
+        }
         // Reap the child when it exits so it never lingers as a zombie under a long-lived MCP server.
         let child = pid
         DispatchQueue.global(qos: .utility).async {
@@ -104,6 +113,19 @@ public enum PhantomCursorClient {
     private final class SpawnState: @unchecked Sendable {
         private let lock = NSLock()
         private var lastSpawn = Date.distantPast
+        private var backoff = PhantomCursorSpawnBackoff()
+
+        func maySpawn() -> Bool {
+            self.lock.withLock { self.backoff.maySpawn(now: Date()) }
+        }
+
+        func recordFailure() {
+            self.lock.withLock { self.backoff.recordFailure(now: Date()) }
+        }
+
+        func recordSuccess() {
+            self.lock.withLock { self.backoff.recordSuccess() }
+        }
 
         /// Allows one spawn per 2 seconds; concurrent callers poll the socket instead of spawning again.
         func claimSpawn() -> Bool {
@@ -114,5 +136,27 @@ public enum PhantomCursorClient {
             self.lastSpawn = now
             return true
         }
+    }
+}
+
+/// After the renderer fails to start, spawning (and waiting for it) pauses for `coolDown`, so a renderer that
+/// cannot run costs one wait, not one per tool call.
+public struct PhantomCursorSpawnBackoff: Sendable {
+    public static let coolDown: TimeInterval = 60
+    private var failedAt: Date?
+
+    public init() {}
+
+    public func maySpawn(now: Date) -> Bool {
+        guard let failedAt else { return true }
+        return now.timeIntervalSince(failedAt) > Self.coolDown
+    }
+
+    public mutating func recordFailure(now: Date) {
+        self.failedAt = now
+    }
+
+    public mutating func recordSuccess() {
+        self.failedAt = nil
     }
 }

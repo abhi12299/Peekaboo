@@ -20,6 +20,20 @@ struct ScreenCaptureFallbackRunnerTests {
         #expect(ScreenCaptureAPIResolver.resolve(environment: disabled) == [.modern])
     }
 
+    /// The classic screencapture engine cannot exclude windows: while any overlay renderer exists it refuses, so
+    /// an auto capture moves on to ScreenCaptureKit, which excludes the renderer.
+    @Test
+    func `the classic engine refuses while an overlay renderer exists`() throws {
+        try PhantomCursorEndpoint.$overlayOwnersOverride.withValue([]) {
+            try ScreenCaptureService.requireClassicCaptureCanExcludeOverlays()
+        }
+        PhantomCursorEndpoint.$overlayOwnersOverride.withValue([501]) {
+            #expect(throws: OperationError.self) {
+                try ScreenCaptureService.requireClassicCaptureCanExcludeOverlays()
+            }
+        }
+    }
+
     @Test
     @MainActor
     func `auto capture falls back from quarantined or contended modern capture`() async throws {
