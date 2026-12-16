@@ -202,6 +202,53 @@ extension TypeServiceModifierKeyTypingTests {
     }
 }
 
+extension TypeServiceModifierKeyTypingTests {
+    @Test
+    func `the simple type entry releases shift before a long typing delay`() async throws {
+        let fixture = ModifierKeyTypingFixture()
+        defer { fixture.cleanup() }
+
+        _ = try await fixture.service.type(
+            text: "AB",
+            target: nil,
+            clearExisting: false,
+            typingDelay: 150,
+            snapshotId: nil)
+
+        #expect(fixture.events == Self.shiftedAB)
+    }
+
+    /// The pause after the final release only separates it from the next action. A cancel there must not turn
+    /// text that was fully typed into a plain cancellation.
+    @Test
+    func `a cancel in the pause after the final release keeps the typed result`() async throws {
+        // Sleeps: after shift down, key hold, before shift up, after shift up (fails).
+        let fixture = ModifierKeyTypingFixture(stepDelayNanoseconds: 5_000_000, failingSleepIndex: 3)
+        defer { fixture.cleanup() }
+
+        _ = try await fixture.service.type(
+            text: "A",
+            target: nil,
+            clearExisting: false,
+            typingDelay: 0,
+            snapshotId: nil)
+
+        #expect(fixture.events.map(\.type) == [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
+    }
+
+    @Test
+    func `a cancel in the pause after select all keeps the clear`() async throws {
+        // Sleeps: after cmd down, key hold, after a up, after cmd up (fails).
+        let fixture = ModifierKeyTypingFixture(stepDelayNanoseconds: 5_000_000, failingSleepIndex: 3)
+        defer { fixture.cleanup() }
+
+        _ = try await fixture.service.typeActions([.clear], cadence: .fixed(milliseconds: 0), snapshotId: nil)
+
+        #expect(fixture.events.map(\.type) == [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
+        #expect(fixture.synthetic.tappedKeys == [.delete])
+    }
+}
+
 /// Test layout: lowercase letters and `;` unshifted, uppercase letters and `:` with Shift, `@` with Option.
 @MainActor
 func modifierKeyTestStroke(_ character: Character) -> (keyCode: CGKeyCode, flags: CGEventFlags)? {
@@ -234,7 +281,12 @@ final class ModifierKeyTypingFixture {
     private let coordinationRoot = FileManager.default.temporaryDirectory
         .appendingPathComponent("modifier-key-typing-\(UUID().uuidString)", isDirectory: true)
 
-    init(stepDelayNanoseconds: UInt64 = 0, keyHoldNanoseconds: UInt64? = nil, sleepError: (any Error)? = nil) {
+    init(
+        stepDelayNanoseconds: UInt64 = 0,
+        keyHoldNanoseconds: UInt64? = nil,
+        sleepError: (any Error)? = nil,
+        failingSleepIndex: Int? = nil)
+    {
         self.service = TypeService(
             inputPolicy: UIInputPolicy(defaultStrategy: .synthOnly),
             syntheticInputDriver: self.synthetic,
@@ -254,6 +306,9 @@ final class ModifierKeyTypingFixture {
                         sleep: { nanoseconds in
                             self.sleeps.append(nanoseconds)
                             if let sleepError { throw sleepError }
+                            if let failingSleepIndex, self.sleeps.count - 1 == failingSleepIndex {
+                                throw CancellationError()
+                            }
                         },
                         stepDelayNanoseconds: stepDelayNanoseconds,
                         keyHoldNanoseconds: keyHoldNanoseconds ?? stepDelayNanoseconds),

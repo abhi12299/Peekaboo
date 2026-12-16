@@ -273,8 +273,7 @@ final class ModifierKeyTypingSession {
         let strokes = ModifierKeySequence.chord(keyCode: keyCode, flags: flags)
         let keyDownIndex = strokes.firstIndex { !Self.isModifier($0) && $0.keyDown } ?? 0
         try await self.post(strokes, pauses: [keyDownIndex: holdNanoseconds])
-        try await self.pause(self.poster.stepDelayNanoseconds)
-        self.lastEventWasModifier = nil
+        await self.settleAfterRelease()
     }
 
     /// Releases every held modifier, then pauses one step so the next key action is separate from the release.
@@ -282,7 +281,15 @@ final class ModifierKeyTypingSession {
         let releases = self.releaseStrokes()
         guard !releases.isEmpty else { return }
         try await self.post(releases)
-        try await self.pause(self.poster.stepDelayNanoseconds)
+        await self.settleAfterRelease()
+    }
+
+    /// One step after the final release, so the next key action is separate from it. Every key is up by now,
+    /// so a cancel here is ignored: it must not turn input that was fully sent into a plain cancellation.
+    private func settleAfterRelease() async {
+        if self.poster.stepDelayNanoseconds > 0 {
+            try? await self.poster.sleep(self.poster.stepDelayNanoseconds)
+        }
         self.lastEventWasModifier = nil
     }
 

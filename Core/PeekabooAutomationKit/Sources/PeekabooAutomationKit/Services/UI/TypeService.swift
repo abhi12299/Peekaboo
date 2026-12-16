@@ -1143,6 +1143,10 @@ extension TypeService {
                 typed += 1
 
                 if delay > 0 {
+                    // Never hold Shift or Option through a long pause on this shared Mac.
+                    if delay * 1_000_000_000 > Double(Self.longPauseNanoseconds) {
+                        try await modifierKeySession?.finish()
+                    }
                     try await Task.sleep(for: .seconds(delay))
                 }
             }
