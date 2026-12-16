@@ -68,6 +68,11 @@ public struct TypeTool: MCPTool, MCPWindowObservingTool {
                 description: "Optional. Typing profile: linear (default) or human."),
             "wpm": SchemaBuilder.integer(
                 description: "Optional. Human typing speed (80-220 WPM). Overrides delay when set."),
+            "roi": SchemaBuilder.string(description: """
+            Optional. Region x,y,width,height in global display points to capture before and after typing; the \
+            response then reports visible_change (changed or unchanged). Use it for pixel-only windows such as \
+            remote desktops, where typing cannot be read back. It is evidence, not verified delivery.
+            """),
             "chunk_size": SchemaBuilder.integer(description: """
             Optional. Pause after every N characters. Remote-desktop windows default to 64; other apps do not chunk.
             """),
@@ -139,11 +144,19 @@ public struct TypeTool: MCPTool, MCPWindowObservingTool {
         do {
             let request = try self.parseRequest(arguments: arguments)
             let pacing = try Self.typingPacingRequest(arguments: arguments)
-            return try await TypingPacing.$requested.withValue(pacing) {
-                try await self.performType(request: request, mutationTracker: mutationTracker)
-            }
+            let region = try MCPRegionArgument.parse(arguments.getString("roi"))
+            return try await MCPScreenRegionProbe(screenCapture: self.context.screenCapture)
+                .reportingVisibleChange(in: region) {
+                    try await TypingPacing.$requested.withValue(pacing) {
+                        try await self.performType(request: request, mutationTracker: mutationTracker)
+                    }
+                }
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as MCPRegionArgumentError {
+            return MCPToolResponseMetadataProjector.preDispatchRefusalResponse(
+                message: error.message,
+                reason: .invalidRequest)
         } catch let error as TypeToolValidationError {
             return MCPToolResponseMetadataProjector.preDispatchRefusalResponse(
                 message: error.message,

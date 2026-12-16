@@ -96,6 +96,10 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
                     .string(description: "Optional window title (substring match) to focus before raw input."),
                 "window_index": SchemaBuilder
                     .integer(description: "Optional window index (0-based); requires app/pid."),
+                "roi": SchemaBuilder.string(
+                    description: "Optional. Region x,y,width,height in global display points to capture before " +
+                        "and after the keys; the response reports visible_change (changed or unchanged). Evidence " +
+                        "for pixel-only windows such as remote desktops, not verified delivery."),
                 "foreground": SchemaBuilder.boolean(
                     description: "Required true for targetless, app-only, or PID-only raw input; false is allowed " +
                         "only with an exact window or fresh snapshot receipt.",
@@ -123,6 +127,22 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
 
     @MainActor
     public func execute(arguments: ToolArguments) async throws -> ToolResponse {
+        let region: CGRect?
+        do {
+            region = try MCPRegionArgument.parse(arguments.getString("roi"))
+        } catch let error as MCPRegionArgumentError {
+            return MCPToolResponseMetadataProjector.preDispatchRefusalResponse(
+                message: error.message,
+                reason: .invalidRequest)
+        }
+        return try await MCPScreenRegionProbe(screenCapture: self.context.screenCapture)
+            .reportingVisibleChange(in: region) {
+                try await self.executeKeys(arguments: arguments)
+            }
+    }
+
+    @MainActor
+    private func executeKeys(arguments: ToolArguments) async throws -> ToolResponse {
         do {
             let chords = try Self.parseChords(arguments: arguments)
             let parameters = try Self.executionParameters(arguments: arguments)

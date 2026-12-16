@@ -1,0 +1,94 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import PeekabooAutomationKit
+import PeekabooFoundation
+import UniformTypeIdentifiers
+
+/// Serves queued images for area captures and records each requested rectangle. Never reads the real screen.
+@MainActor
+final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
+    private var queued: [Data]
+    private(set) var capturedAreas: [CGRect] = []
+
+    init(_ images: [Data]) {
+        self.queued = images
+    }
+
+    func captureArea(
+        _ rect: CGRect,
+        visualizerMode _: CaptureVisualizerMode,
+        scale _: CaptureScalePreference) async throws -> CaptureResult
+    {
+        self.capturedAreas.append(rect)
+        let image = self.queued.count > 1 ? self.queued.removeFirst() : self.queued.first ?? Data()
+        return CaptureResult(imageData: image, metadata: CaptureMetadata(size: rect.size, mode: .area))
+    }
+
+    func captureScreen(
+        displayIndex _: Int?,
+        visualizerMode _: CaptureVisualizerMode,
+        scale _: CaptureScalePreference) async throws -> CaptureResult
+    {
+        throw PeekabooError.operationError(message: "unexpected screen capture")
+    }
+
+    func captureWindow(
+        appIdentifier _: String,
+        windowIndex _: Int?,
+        visualizerMode _: CaptureVisualizerMode,
+        scale _: CaptureScalePreference) async throws -> CaptureResult
+    {
+        throw PeekabooError.operationError(message: "unexpected window capture")
+    }
+
+    func captureWindow(
+        windowID _: CGWindowID,
+        visualizerMode _: CaptureVisualizerMode,
+        scale _: CaptureScalePreference) async throws -> CaptureResult
+    {
+        throw PeekabooError.operationError(message: "unexpected window capture")
+    }
+
+    func captureFrontmost(
+        visualizerMode _: CaptureVisualizerMode,
+        scale _: CaptureScalePreference) async throws -> CaptureResult
+    {
+        throw PeekabooError.operationError(message: "unexpected frontmost capture")
+    }
+
+    func hasScreenRecordingPermission() async -> Bool {
+        true
+    }
+}
+
+/// White PNG images with an optional black block (top-left origin), for region checks.
+enum RegionTestImages {
+    static func png(width: Int = 300, height: Int = 40, block: CGRect? = nil) -> Data {
+        let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        if let block {
+            context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(
+                x: block.minX,
+                y: CGFloat(height) - block.maxY,
+                width: block.width,
+                height: block.height))
+        }
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        return data as Data
+    }
+
+    static let glyph = CGRect(x: 150, y: 14, width: 7, height: 12)
+}
