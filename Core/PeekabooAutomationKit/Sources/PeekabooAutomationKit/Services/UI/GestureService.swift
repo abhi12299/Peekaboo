@@ -104,10 +104,11 @@ public final class GestureService {
             holdMilliseconds: request.holdMilliseconds,
             settleMilliseconds: request.settleMilliseconds,
             isRemoteCanvas: self.isRemoteCanvasTarget())
+        // The last move lands exactly on the end point, whatever the path generator produced.
+        let points = path.points.last == request.to ? path.points : path.points + [request.to]
         try await self.playDragPath(
-            path.points,
+            points,
             from: request.from,
-            to: request.to,
             button: request.button == .right ? .right : .left,
             duration: path.duration,
             pacing: pacing)
@@ -194,7 +195,6 @@ public final class GestureService {
         try await self.playDragPath(
             path.points,
             from: start,
-            to: path.points.last ?? start,
             button: button,
             duration: path.duration,
             pacing: .immediate)
@@ -273,14 +273,12 @@ public final class GestureService {
     private func playDragPath(
         _ points: [CGPoint],
         from start: CGPoint,
-        to end: CGPoint,
         button: MouseButton,
         duration: Int,
         pacing: DragPacing) async throws
     {
-        guard !points.isEmpty else { return }
-        // The last move lands exactly on the end point, whatever the path generator produced.
-        let path = points.last == end ? points : points + [end]
+        guard let end = points.last else { return }
+        let path = points
         let mouseButton: CGMouseButton = button == .left ? .left : .right
         let downType: CGEventType = button == .left ? .leftMouseDown : .rightMouseDown
         let draggedType: CGEventType = button == .left ? .leftMouseDragged : .rightMouseDragged

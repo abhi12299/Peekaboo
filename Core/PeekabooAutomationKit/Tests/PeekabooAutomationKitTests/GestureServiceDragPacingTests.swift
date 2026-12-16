@@ -38,18 +38,24 @@ struct GestureServiceDragPacingTests {
         ])
     }
 
+    struct PacingCase: Sendable {
+        let isRemoteCanvas: Bool
+        let hold: Int?
+        let settle: Int?
+        let expectedSleeps: [Int]
+    }
+
     @Test(arguments: [
-        (true, nil, nil, 100, 300),
-        (false, nil, nil, 50, 150),
-        (true, 20, 0, 20, 0),
-    ] as [(Bool, Int?, Int?, Int, Int)])
-    func `remote canvases hold and settle longer unless the request says otherwise`(
-        isRemoteCanvas: Bool,
-        hold: Int?,
-        settle: Int?,
-        expectedHold: Int,
-        expectedSettle: Int) async throws
+        PacingCase(isRemoteCanvas: true, hold: nil, settle: nil, expectedSleeps: [100, 300]),
+        PacingCase(isRemoteCanvas: false, hold: nil, settle: nil, expectedSleeps: [50, 150]),
+        PacingCase(isRemoteCanvas: true, hold: 20, settle: 0, expectedSleeps: [20]),
+    ])
+    func `remote canvases hold and settle longer unless the request says otherwise`(_ pacingCase: PacingCase)
+        async throws
     {
+        let isRemoteCanvas = pacingCase.isRemoteCanvas
+        let hold = pacingCase.hold
+        let settle = pacingCase.settle
         let recorder = DragTimelineRecorder()
 
         try await recorder.makeService(isRemoteCanvas: isRemoteCanvas).drag(DragOperationRequest(
@@ -66,7 +72,7 @@ struct GestureServiceDragPacingTests {
             if case let .sleep(milliseconds) = step { return milliseconds }
             return nil
         }
-        #expect(sleeps == [expectedHold, expectedSettle].filter { $0 > 0 })
+        #expect(sleeps == pacingCase.expectedSleeps)
     }
 }
 
