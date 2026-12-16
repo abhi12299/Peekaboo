@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PeekabooFoundation
 
 public struct ObservationMenuBarPopoverSnapshot: Sendable {
     public let candidates: [ObservationMenuBarPopoverCandidate]
@@ -74,8 +75,10 @@ public enum ObservationMenuBarWindowCatalog {
     {
         let bandHalfWidth: CGFloat = 260
         var candidates: [ObservationMenuBarPopoverCandidate] = []
+        // Peekaboo's own overlays (the activity pill, the phantom cursor) are never popovers.
+        let renderers = PhantomCursorEndpoint.registeredRendererPIDs()
 
-        for windowInfo in windowList {
+        for windowInfo in windowList where !PhantomCursorEndpoint.isOverlayWindow(windowInfo, renderers: renderers) {
             guard let bounds = self.bounds(from: windowInfo) else { continue }
             let windowID = self.windowID(from: windowInfo[kCGWindowNumber as String])
             if windowID == 0 {

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PeekabooFoundation
 
 public struct ObservationMenuBarPopoverCandidate: Sendable, Equatable {
     public let windowID: CGWindowID
@@ -58,7 +59,11 @@ enum ObservationMenuBarPopoverResolver {
         windowList: [[String: Any]],
         screens: [ScreenInfo]) -> [ObservationMenuBarPopoverCandidate]
     {
-        windowList.compactMap { Self.candidate(from: $0, screens: screens) }
+        // Peekaboo's own overlays (the activity pill, the phantom cursor) are never popovers.
+        let renderers = PhantomCursorEndpoint.registeredRendererPIDs()
+        return windowList
+            .filter { !PhantomCursorEndpoint.isOverlayWindow($0, renderers: renderers) }
+            .compactMap { Self.candidate(from: $0, screens: screens) }
     }
 
     private static func candidate(

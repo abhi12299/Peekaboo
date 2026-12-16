@@ -777,6 +777,31 @@ extension DesktopObservationMenubarTests {
         XCTAssertEqual(candidates.map(\.windowID), [2])
     }
 
+    /// Peekaboo's own overlays (the activity pill under the menu bar, the phantom cursor) are never menu-bar
+    /// popovers, whatever their size or place.
+    func testOverlayWindowsAreNeverPopoverCandidates() {
+        let screen = Self.primaryScreen()
+        let bounds = CGRect(x: 1160, y: 940, width: 240, height: 180)
+        let windows = [
+            Self.windowInfo(
+                id: 7,
+                ownerPID: 300,
+                ownerName: PhantomCursorEndpoint.hostProcessName,
+                title: PhantomCursorEndpoint.windowTitle,
+                bounds: bounds,
+                layer: 102),
+            Self.windowInfo(id: 2, ownerPID: 200, ownerName: "Near", bounds: bounds),
+        ]
+
+        XCTAssertEqual(
+            ObservationMenuBarWindowCatalog.bandCandidates(windowList: windows, preferredX: 1200, screens: [screen])
+                .map(\.windowID),
+            [2])
+        XCTAssertFalse(
+            ObservationMenuBarPopoverResolver.candidates(windowList: windows, screens: [screen])
+                .contains { $0.windowID == 7 })
+    }
+
     func testPopoverOCRSelectorMatchesCandidateWindow() async throws {
         let capture = MenuBarRecordingScreenCaptureService()
         let ocr = MenuBarRecordingOCRRecognizer(text: "Battery Sound")
