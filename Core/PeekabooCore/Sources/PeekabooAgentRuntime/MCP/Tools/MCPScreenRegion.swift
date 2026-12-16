@@ -106,7 +106,7 @@ struct MCPScreenRegionProbe {
     }
 
     /// Collapses whitespace so OCR spacing differences do not count as a mismatch.
-    static func normalized(_ text: String) -> String {
+    nonisolated static func normalized(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }

@@ -32,6 +32,38 @@ struct PixelFingerprintTests {
     }
 }
 
+extension PixelFingerprintTests {
+    @Test
+    func `a global region maps back to the snapshot's image pixels`() {
+        let rect = CaptureCoordinateMapper.imageRect(
+            forGlobal: CGRect(x: 150, y: 120, width: 40, height: 20),
+            logicalBounds: CGRect(x: 100, y: 100, width: 400, height: 300),
+            imageSize: CGSize(width: 800, height: 600))
+        #expect(rect == CGRect(x: 100, y: 40, width: 80, height: 40))
+
+        let clipped = CaptureCoordinateMapper.imageRect(
+            forGlobal: CGRect(x: 80, y: 90, width: 40, height: 20),
+            logicalBounds: CGRect(x: 100, y: 100, width: 400, height: 300),
+            imageSize: CGSize(width: 800, height: 600))
+        #expect(clipped == CGRect(x: 0, y: 0, width: 40, height: 20))
+    }
+
+    @Test
+    func `a crop of the snapshot matches a fresh capture of the same area`() throws {
+        // Snapshot: 200x100 with a block at (40,20,30,30). The crop (30,10,60,60) holds the block at (10,10).
+        let snapshot = TestImages.png(width: 200, height: 100, block: CGRect(x: 40, y: 20, width: 30, height: 30))
+        let crop = try #require(PixelFingerprint(
+            imageData: snapshot,
+            cropping: CGRect(x: 30, y: 10, width: 60, height: 60)))
+        let sameArea = try #require(PixelFingerprint(imageData: TestImages.png(
+            width: 60, height: 60, block: CGRect(x: 10, y: 10, width: 30, height: 30))))
+        let movedArea = try #require(PixelFingerprint(imageData: TestImages.png(width: 60, height: 60)))
+
+        #expect(!crop.isChanged(comparedTo: sameArea))
+        #expect(crop.isChanged(comparedTo: movedArea))
+    }
+}
+
 /// Generates PNG data for tests: a white image with an optional black block (top-left origin).
 enum TestImages {
     static func png(width: Int, height: Int, block: CGRect? = nil) -> Data {

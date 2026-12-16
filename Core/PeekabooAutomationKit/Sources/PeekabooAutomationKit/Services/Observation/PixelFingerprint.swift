@@ -19,6 +19,15 @@ public struct PixelFingerprint: Sendable, Equatable {
         self.init(image: image)
     }
 
+    /// Fingerprint of `rect` (image pixels, top-left origin) inside the image.
+    public init?(imageData: Data, cropping rect: CGRect) {
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let cropped = image.cropping(to: rect.integral)
+        else { return nil }
+        self.init(image: cropped)
+    }
+
     public init?(image: CGImage) {
         let side = Self.side
         var samples = [UInt8](repeating: 0, count: side * side)

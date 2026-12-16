@@ -51,6 +51,16 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
                     foreground=true for intentional shared-pointer global logical points.
                     """,
                     minLength: 1),
+                "expect_text": SchemaBuilder.string(
+                    description: "Optional. Text that must be visible at the target. Peekaboo OCRs a 160x60 pt area " +
+                        "around the point just before clicking and refuses, sending nothing, if the text is not " +
+                        "there. Use it in pixel-only windows (remote desktops) where a reload can move the target."),
+                "expect_unchanged": SchemaBuilder.boolean(
+                    description: "Optional. Refuse, sending nothing, if the 60x40 pt area around the target looks " +
+                        "different now than in the snapshot the coordinates came from."),
+                "return_crop": SchemaBuilder.boolean(
+                    description: "Optional. Attach a 120x120 pt crop around the click point, taken just after the " +
+                        "click and clipped to the window, so you can see what was hit."),
                 "coordinate_space": SchemaBuilder.string(
                     description: """
                     Optional. Coordinate basis for coords. image_pixels and normalized require coordinate_reference.
@@ -133,6 +143,10 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
 
         do {
             let resolution = try await self.resolveClickTarget(for: request)
+            try await self.checkExpectedText(arguments.getString("expect_text"), at: resolution.location)
+            if arguments.getBool("expect_unchanged") == true {
+                try await self.checkUnchangedSinceSnapshot(at: resolution.location, snapshotId: resolution.snapshotId)
+            }
             snapshotIdToInvalidate = resolution.snapshotIdToInvalidate
             waitedSnapshotID = resolution.queryWait == nil ? nil : resolution.snapshotId
             let effectiveTargetProcessIdentity = try await self.backgroundProcessIdentity(
@@ -192,7 +206,7 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
                 outcome: outcome)
             await self.discardObservation(id: waitedSnapshotID)
             let executionTime = Date().timeIntervalSince(startTime)
-            return try self.buildResponse(
+            let response = try self.buildResponse(
                 intent: request.intent,
                 resolution: resolution,
                 execution: ClickResponseExecution(
@@ -210,6 +224,11 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
                         windowChange: actionResult.targetWindowChange) ? resolution.snapshotIdToInvalidate : nil,
                     foregroundHandBack: actionResult.foregroundHandBack,
                     targetWindowChange: actionResult.targetWindowChange))
+            guard arguments.getBool("return_crop") == true else { return response }
+            return try await self.attachingCrop(
+                to: response,
+                around: resolution.location,
+                within: resolution.expectedWindowBounds)
         } catch is CancellationError {
             await self.discardObservation(id: waitedSnapshotID)
             throw CancellationError()
@@ -248,6 +267,82 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
                 error: error,
                 additionalFields: ["click_type": .string(request.intent.automationType.rawValue)])
         }
+    }
+
+    // MARK: - Pixel checks
+
+    /// Reads the area around the target just before the click and refuses when it no longer shows the text.
+    @MainActor
+    private func checkExpectedText(_ expected: String?, at point: CGPoint) async throws {
+        guard let expected = expected?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty else {
+            return
+        }
+        let region = CGRect(x: point.x - 80, y: point.y - 30, width: 160, height: 60)
+        let observed = try await MCPScreenRegionProbe(screenCapture: self.context.screenCapture).text(region)
+        let normalizedObserved = MCPScreenRegionProbe.normalized(observed).lowercased()
+        guard normalizedObserved.contains(MCPScreenRegionProbe.normalized(expected).lowercased()) else {
+            throw ClickToolError(
+                "expect_text \"\(expected)\" is not at the target (OCR there reads \"\(observed.prefix(200))\"). " +
+                    "Nothing was clicked; observe the window again before retrying.",
+                refusalReason: .targetUnavailable)
+        }
+    }
+
+    /// Compares the area around the target in the agent's snapshot with the screen now, and refuses when it moved.
+    @MainActor
+    private func checkUnchangedSinceSnapshot(at point: CGPoint, snapshotId: String?) async throws {
+        let unavailable = ClickToolError(
+            "expect_unchanged needs a pixel-backed snapshot from see that contains the target (pass snapshot).",
+            refusalReason: .targetUnavailable)
+        guard let snapshot = await self.getSnapshot(id: snapshotId),
+              let path = await snapshot.screenshotPath,
+              let screenshot = FileManager.default.contents(atPath: path),
+              let authority = try? await snapshot.coordinateAuthority(),
+              let bounds = authority.context.logicalBounds
+        else { throw unavailable }
+        let region = CGRect(x: point.x - 30, y: point.y - 20, width: 60, height: 40).intersection(bounds)
+        guard !region.isNull, !region.isEmpty,
+              let imageRect = CaptureCoordinateMapper.imageRect(
+                  forGlobal: region,
+                  logicalBounds: bounds,
+                  imageSize: authority.context.deliveredImageSize),
+              let then = PixelFingerprint(imageData: screenshot, cropping: imageRect)
+        else { throw unavailable }
+        let now = try await MCPScreenRegionProbe(screenCapture: self.context.screenCapture).fingerprint(region)
+        guard !then.isChanged(comparedTo: now) else {
+            throw ClickToolError(
+                "The target area changed since snapshot \(snapshot.id). Nothing was clicked; observe the window " +
+                    "again before retrying.",
+                refusalReason: .targetUnavailable)
+        }
+    }
+
+    /// Adds a 120x120 pt crop around the click point, taken just after the click and clipped to the window.
+    @MainActor
+    private func attachingCrop(
+        to response: ToolResponse,
+        around point: CGPoint,
+        within windowBounds: CGRect?) async throws -> ToolResponse
+    {
+        var region = CGRect(x: point.x - 60, y: point.y - 60, width: 120, height: 120)
+        if let windowBounds {
+            region = region.intersection(windowBounds)
+        }
+        guard !region.isNull, !region.isEmpty else { return response }
+        let probe = MCPScreenRegionProbe(screenCapture: self.context.screenCapture)
+        try await Task.sleep(for: .milliseconds(150))
+        let data = try await probe.capture(region)
+        var meta = response.meta?.objectValue ?? [:]
+        meta["crop_region"] = .string(
+            "\(Int(region.minX)),\(Int(region.minY)),\(Int(region.width)),\(Int(region.height))")
+        return ToolResponse(
+            content: response.content + [.image(
+                data: data.base64EncodedString(),
+                mimeType: "image/png",
+                annotations: nil,
+                _meta: nil)],
+            isError: response.isError,
+            meta: .object(meta))
     }
 
     // MARK: - Private Helpers
@@ -802,7 +897,7 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
     private func validateForegroundCoordinateContext(_ captured: CapturedCoordinateSnapshot) async throws {
         guard let window = captured.coordinateContext.window,
               let bounds = captured.coordinateContext.viewport?.sourceLogicalBounds ?? captured.coordinateContext
-                  .logicalBounds
+                .logicalBounds
         else { return }
         let matches = try await self.context.windows.listWindows(target: .windowId(window.windowID))
         let exactMatches = matches.filter { $0.windowID == window.windowID }
@@ -1321,8 +1416,8 @@ private struct ClickResponseExecution {
     let modifiers: [PointerModifier]
     let modifierResult: ForegroundModifierClickResult?
     let reusableSnapshotId: String?
-    var foregroundHandBack: ForegroundHandBackReport? = nil
-    var targetWindowChange: TargetWindowChange? = nil
+    var foregroundHandBack: ForegroundHandBackReport?
+    var targetWindowChange: TargetWindowChange?
 }
 
 private struct CapturedCoordinateSnapshot {

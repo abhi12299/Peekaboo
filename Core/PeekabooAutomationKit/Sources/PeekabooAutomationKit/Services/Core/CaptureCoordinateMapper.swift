@@ -71,4 +71,21 @@ public enum CaptureCoordinateMapper {
                 y: bounds.minY + point.y * bounds.height)
         }
     }
+
+    /// The image-pixel rectangle (top-left origin) that shows `rect` in a capture of `logicalBounds`, clipped to
+    /// the image; nil when they do not overlap.
+    public static func imageRect(forGlobal rect: CGRect, logicalBounds: CGRect, imageSize: CGSize) -> CGRect? {
+        guard logicalBounds.width > 0, logicalBounds.height > 0, imageSize.width > 0, imageSize.height > 0 else {
+            return nil
+        }
+        let visible = rect.intersection(logicalBounds)
+        guard !visible.isNull, !visible.isEmpty else { return nil }
+        let scaleX = imageSize.width / logicalBounds.width
+        let scaleY = imageSize.height / logicalBounds.height
+        return CGRect(
+            x: (visible.minX - logicalBounds.minX) * scaleX,
+            y: (visible.minY - logicalBounds.minY) * scaleY,
+            width: visible.width * scaleX,
+            height: visible.height * scaleY)
+    }
 }
