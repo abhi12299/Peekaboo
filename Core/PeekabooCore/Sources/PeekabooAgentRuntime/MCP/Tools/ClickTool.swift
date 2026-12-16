@@ -407,11 +407,13 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
         var captured = false
         for window in stack {
             if window.windowID == windowID {
-                // A panel capture takes time: the windows at the point must not have changed meanwhile.
-                if captured, Array(atPoint().prefix(while: { $0.windowID != windowID })) !=
-                    Array(stack.prefix(while: { $0.windowID != windowID }))
-                {
-                    throw covered
+                // A panel capture takes time: the windows at the point, through the target itself, must not have
+                // changed meanwhile (a target that closed or moved off the point counts).
+                if captured {
+                    let through = { (list: [DragWindowChrome.LiveWindow]) -> [DragWindowChrome.LiveWindow]? in
+                        list.firstIndex { $0.windowID == windowID }.map { Array(list[...$0]) }
+                    }
+                    guard let now = through(atPoint()), now == through(stack) else { throw covered }
                 }
                 return
             }
