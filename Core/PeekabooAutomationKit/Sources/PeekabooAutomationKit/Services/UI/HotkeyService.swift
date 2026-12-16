@@ -35,6 +35,8 @@ public final class HotkeyService {
     private let operationFinalizer: @MainActor () -> Void
     private let backgroundFocusSession: BackgroundFocusSession?
     private let applicationKind: @MainActor (pid_t) -> WindowRoutedApplicationKind?
+    private let modifierKeyMode: @MainActor (NSRunningApplication?) -> ModifierKeyDeliveryMode
+    private let modifierKeyStepDelay: @MainActor (NSRunningApplication?) -> UInt64
 
     public convenience init(
         inputPolicy: UIInputPolicy = .currentBehavior,
@@ -97,6 +99,12 @@ public final class HotkeyService {
         backgroundFocusSession: BackgroundFocusSession? = nil,
         applicationKind: @escaping @MainActor (pid_t) -> WindowRoutedApplicationKind? = { pid in
             NSRunningApplication(processIdentifier: pid).map(WindowRoutedApplicationClassifier.kind(of:))
+        },
+        modifierKeyMode: @escaping @MainActor (NSRunningApplication?) -> ModifierKeyDeliveryMode = { _ in
+            ModifierKeyDeliveryMode.resolve()
+        },
+        modifierKeyStepDelay: @escaping @MainActor (NSRunningApplication?) -> UInt64 = {
+            ModifierKeyDeliveryMode.stepDelayNanoseconds(bundleIdentifier: $0?.bundleIdentifier)
         })
     {
         self.inputPolicy = inputPolicy
@@ -116,6 +124,8 @@ public final class HotkeyService {
         self.operationFinalizer = operationFinalizer
         self.backgroundFocusSession = backgroundFocusSession
         self.applicationKind = applicationKind
+        self.modifierKeyMode = modifierKeyMode
+        self.modifierKeyStepDelay = modifierKeyStepDelay
     }
 
     private static func defaultTargetedEventPoster(_ event: CGEvent, _ pid: pid_t) {
@@ -162,7 +172,14 @@ public final class HotkeyService {
                 return try self.actionInputDriver.tryHotkey(application: application, keys: parsedKeys)
             },
             synthesis: DesktopOperationPlan.SynthesisRoute {
-                try await self.performSyntheticHotkey(keys: parsedKeys, holdDuration: holdDuration)
+                if self.modifierKeyMode(application) == .keys {
+                    try await self.performModifierKeyHotkey(
+                        keys: parsedKeys,
+                        holdDuration: holdDuration,
+                        stepDelayNanoseconds: self.modifierKeyStepDelay(application))
+                } else {
+                    try await self.performSyntheticHotkey(keys: parsedKeys, holdDuration: holdDuration)
+                }
                 return .dispatchedUnverified(
                     delivery: DesktopActionOutcome.Delivery(mechanism: .globalEvents, mode: .foreground),
                     evidence: .deliveryAccepted)
@@ -457,6 +474,33 @@ public final class HotkeyService {
             unitCount: holdNanoseconds > 0 && automationTarget.exactWindow != nil
                 ? DesktopActionOutcome.DispatchUnitCount(emittedUnitCount)
                 : nil)
+    }
+
+    /// Sends each modifier as its own key around the chord, for receivers that ignore event flags.
+    private func performModifierKeyHotkey(
+        keys: [String],
+        holdDuration: Int,
+        stepDelayNanoseconds: UInt64) async throws
+    {
+        let plan = try HotkeyPlan(keys: keys)
+        let holdNanoseconds = try Self.holdNanoseconds(for: holdDuration)
+        let strokes = ModifierKeySequence.chord(keyCode: plan.keyCode, flags: plan.modifierFlags)
+        let primaryKeyDownIndex = strokes.firstIndex { $0.keyCode == plan.keyCode && $0.keyDown } ?? 0
+        let poster = ModifierKeyStrokePoster(
+            post: self.foregroundEventPoster,
+            sleep: self.holdSleeper,
+            stepDelayNanoseconds: stepDelayNanoseconds)
+        do {
+            try await poster.post(
+                strokes,
+                pauses: holdNanoseconds > 0 ? [primaryKeyDownIndex: holdNanoseconds] : [:])
+        } catch let interrupted as ModifierKeySequenceInterrupted {
+            throw InputDeliveryIndeterminateError(
+                operation: .hotkey,
+                emittedUnitCount: interrupted.emittedEventCount,
+                causeDescription: interrupted.underlying.localizedDescription,
+                delivery: .init(mechanism: .globalEvents, mode: .foreground))
+        }
     }
 
     private func performSyntheticHotkey(keys: [String], holdDuration: Int) async throws {

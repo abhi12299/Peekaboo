@@ -119,6 +119,7 @@ public final class TypeService {
     private let exactFocusedValueRunner: TypeServiceExactFocusedValueRunner
     private let processStartIdentityProvider: @Sendable (pid_t) -> UInt64?
     private let effectConfirmationTiming: ExactLiteralTypingEffectConfirmationTiming
+    private let modifierKeyTypingSession: @MainActor () -> ModifierKeyTypingSession?
 
     public convenience init(
         snapshotManager: (any SnapshotManagerProtocol)? = nil,
@@ -208,7 +209,8 @@ public final class TypeService {
         operationFinalizer: @escaping @MainActor () -> Void = {},
         pixelFocusReceiptPlanner: (@MainActor @Sendable (String) async throws -> SnapshotTargetReceiptPlan)? = nil,
         pixelFocusPlanEntryHook: @escaping @MainActor @Sendable () async throws -> Void = {},
-        effectConfirmationTiming: ExactLiteralTypingEffectConfirmationTiming = .live)
+        effectConfirmationTiming: ExactLiteralTypingEffectConfirmationTiming = .live,
+        modifierKeyTypingSession: (@MainActor () -> ModifierKeyTypingSession?)? = nil)
     {
         let manager = snapshotManager ?? SnapshotManager()
         self.snapshotManager = manager
@@ -249,6 +251,9 @@ public final class TypeService {
         }
         self.pixelFocusPlanEntryHook = pixelFocusPlanEntryHook
         self.effectConfirmationTiming = effectConfirmationTiming
+        self.modifierKeyTypingSession = modifierKeyTypingSession ?? {
+            Self.defaultModifierKeyTypingSession(driver: syntheticInputDriver)
+        }
     }
 
     /// Type text with optional target and settings
@@ -349,10 +354,9 @@ public final class TypeService {
         // Whole-value replacement cannot establish focus or honor requested per-keystroke pacing.
         // Read the live global receiver; AXorcist's stored AXFocused attribute may be stale.
         let focusedElement = try self.focusedUIElementReader()
-        guard CFEqual(focusedElement, element.element.underlyingElement) else {
-            throw ActionInputError.unsupported(.actionUnsupported)
-        }
-        guard try self.legacyTextInputRouteResolver(focusedElement).permitsAccessibilityEditing() else {
+        guard CFEqual(focusedElement, element.element.underlyingElement),
+              try self.legacyTextInputRouteResolver(focusedElement).permitsAccessibilityEditing()
+        else {
             throw ActionInputError.unsupported(.actionUnsupported)
         }
         guard let processIdentifier = AutomationElementResolver.processIdentifier(of: element),
@@ -654,39 +658,47 @@ public final class TypeService {
                     {
                         typedIntoSecureField = true
                     }
-                    for character in text {
-                        try await self.validateDelivery(
-                            deliveryValidator,
-                            continuationValidator: continuationValidator,
-                            emittedUnitCount: emittedUnitCount)
-                        do {
-                            let dispatch = try await self.typeCharacter(
-                                character,
-                                targetProcessIdentifier: targetProcessIdentifier,
-                                exactWindow: automationTarget.exactWindow,
-                                phase: emittedUnitCount > 0 ? .continuation : .initial,
-                                validatedReceiver: validatedReceiverProvider(),
-                                targetedStrategy: targetedStrategy,
-                                keyboardDelivery: keyboardDelivery)
-                            deliverySummary.record(dispatch)
-                            keyPresses += dispatch.keyPressCount
-                            emittedUnitCount += dispatch.dispatchedUnitCount
-                        } catch let cancellation as CancellationError {
-                            throw cancellation
-                        } catch let error as InputDeliveryIndeterminateError {
-                            throw error
-                        } catch {
-                            throw Self.indeterminateDeliveryError(
-                                from: error,
-                                emittedUnitCount: emittedUnitCount > 0 ? emittedUnitCount : nil)
+                    let modifierKeySession = targetProcessIdentifier == nil ? self.modifierKeyTypingSession() : nil
+                    do {
+                        for character in text {
+                            try await self.validateDelivery(
+                                deliveryValidator,
+                                continuationValidator: continuationValidator,
+                                emittedUnitCount: emittedUnitCount)
+                            do {
+                                let dispatch = try await self.typeCharacter(
+                                    character,
+                                    targetProcessIdentifier: targetProcessIdentifier,
+                                    exactWindow: automationTarget.exactWindow,
+                                    phase: emittedUnitCount > 0 ? .continuation : .initial,
+                                    validatedReceiver: validatedReceiverProvider(),
+                                    targetedStrategy: targetedStrategy,
+                                    keyboardDelivery: keyboardDelivery,
+                                    modifierKeySession: modifierKeySession)
+                                deliverySummary.record(dispatch)
+                                keyPresses += dispatch.keyPressCount
+                                emittedUnitCount += dispatch.dispatchedUnitCount
+                            } catch let cancellation as CancellationError {
+                                throw cancellation
+                            } catch let error as InputDeliveryIndeterminateError {
+                                throw error
+                            } catch {
+                                throw Self.indeterminateDeliveryError(
+                                    from: error,
+                                    emittedUnitCount: emittedUnitCount > 0 ? emittedUnitCount : nil)
+                            }
+                            totalChars += 1
+                            lastDeliveredActionWasKey = false
+                            try await self.sleepAfterKeystroke(
+                                typedCharacter: character,
+                                cadence: cadence,
+                                fixedDelaySeconds: fixedDelay,
+                                humanContext: &humanContext)
                         }
-                        totalChars += 1
-                        lastDeliveredActionWasKey = false
-                        try await self.sleepAfterKeystroke(
-                            typedCharacter: character,
-                            cadence: cadence,
-                            fixedDelaySeconds: fixedDelay,
-                            humanContext: &humanContext)
+                        try await modifierKeySession?.finish()
+                    } catch {
+                        modifierKeySession?.releaseNow()
+                        throw error
                     }
 
                 case let .key(key):
@@ -1046,15 +1058,39 @@ extension TypeService {
 }
 
 extension TypeService {
-    private func typeTextWithDelay(_ text: String, delay: TimeInterval) async throws {
-        for char in text {
-            _ = try await self.typeCharacter(
-                char,
-                keyboardDelivery: .init(mechanism: .globalEvents, mode: .foreground))
+    /// Real modifier key events for foreground typing in every app, unless `PEEKABOO_MODIFIER_KEY_MODE=flags`.
+    /// Only a driver that can post raw keyboard events gets a session; others keep their own `type` path.
+    static func defaultModifierKeyTypingSession(driver: any SyntheticInputDriving) -> ModifierKeyTypingSession? {
+        guard ModifierKeyDeliveryMode.resolve() == .keys,
+              let poster = driver as? any ForegroundKeyboardEventPosting
+        else { return nil }
+        let frontmostBundleIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        return ModifierKeyTypingSession(
+            poster: ModifierKeyStrokePoster(
+                post: { poster.postForegroundKeyboardEvent($0) },
+                sleep: { try await Task.sleep(for: .nanoseconds($0)) },
+                stepDelayNanoseconds: ModifierKeyDeliveryMode.stepDelayNanoseconds(
+                    bundleIdentifier: frontmostBundleIdentifier)),
+            resolveStroke: KeyboardLayoutStrokeResolver.currentLayoutStroke)
+    }
 
-            if delay > 0 {
-                try await Task.sleep(for: .seconds(delay))
+    private func typeTextWithDelay(_ text: String, delay: TimeInterval) async throws {
+        let modifierKeySession = self.modifierKeyTypingSession()
+        do {
+            for char in text {
+                _ = try await self.typeCharacter(
+                    char,
+                    keyboardDelivery: .init(mechanism: .globalEvents, mode: .foreground),
+                    modifierKeySession: modifierKeySession)
+
+                if delay > 0 {
+                    try await Task.sleep(for: .seconds(delay))
+                }
             }
+            try await modifierKeySession?.finish()
+        } catch {
+            modifierKeySession?.releaseNow()
+            throw error
         }
     }
 
@@ -1065,7 +1101,8 @@ extension TypeService {
         phase: KeyboardFocusValidationPhase = .initial,
         validatedReceiver: Element? = nil,
         targetedStrategy: UIInputStrategy = .synthOnly,
-        keyboardDelivery: DesktopActionOutcome.Delivery) async throws -> TypeActionDispatchSummary
+        keyboardDelivery: DesktopActionOutcome.Delivery,
+        modifierKeySession: ModifierKeyTypingSession? = nil) async throws -> TypeActionDispatchSummary
     {
         if let targetProcessIdentifier {
             if let targetedCharacterTyper = self.targetedCharacterTyper {
@@ -1080,6 +1117,9 @@ extension TypeService {
                 strategy: targetedStrategy,
                 keyboardDelivery: keyboardDelivery)
         } else {
+            if let modifierKeySession, try await modifierKeySession.type(char) {
+                return .dispatched(delivery: keyboardDelivery, keyPressCount: 1)
+            }
             try self.syntheticInputDriver.type(String(char), delayPerCharacter: 0)
             return .dispatched(delivery: keyboardDelivery, keyPressCount: 1)
         }
@@ -1130,8 +1170,7 @@ extension TypeService {
         mode: DesktopActionOutcome.Delivery.Mode?) -> DesktopActionOutcome.Delivery?
     {
         guard let first else { return second }
-        guard let second else { return first }
-        guard first != second else { return first }
+        guard let second, first != second else { return first }
         guard let mode, first.mode == mode, second.mode == mode else { return nil }
         return .init(mechanism: .composite, mode: mode)
     }

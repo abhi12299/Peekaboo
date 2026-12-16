@@ -140,7 +140,7 @@ struct HotkeyServiceTargetingTests {
         #expect(plan.flags.contains(.maskShift))
     }
 
-    @Test func `targeted hotkey planner rejects modifier-only input`() throws {
+    @Test func `targeted hotkey planner rejects modifier-only input`() {
         let service = HotkeyService()
 
         #expect(throws: PeekabooError.self) {
@@ -148,7 +148,7 @@ struct HotkeyServiceTargetingTests {
         }
     }
 
-    @Test func `targeted hotkey planner rejects multiple primary keys`() throws {
+    @Test func `targeted hotkey planner rejects multiple primary keys`() {
         let service = HotkeyService()
 
         #expect(throws: PeekabooError.self) {
@@ -262,7 +262,7 @@ struct HotkeyServiceTargetingTests {
         #expect(keys == ["cmd", "space", "delete", "cmd", "delete"])
     }
 
-    @Test func `hold duration conversion rejects overflow before posting events`() throws {
+    @Test func `hold duration conversion rejects overflow before posting events`() {
         #expect(throws: PeekabooError.self) {
             _ = try HotkeyService.holdNanosecondsForTesting(Int.max)
         }
@@ -284,7 +284,7 @@ struct HotkeyServiceTargetingTests {
         }
     }
 
-    @Test func `generation pinned hotkey validates its receipt without an external validator`() async throws {
+    @Test func `generation pinned hotkey validates its receipt without an external validator`() async {
         var postedEventCount = 0
         let service = HotkeyService(
             inputPolicy: UIInputPolicy(defaultStrategy: .synthOnly),
@@ -1091,7 +1091,8 @@ extension HotkeyServiceTargetingTests {
 
         #expect(selectionCalls == 0)
         #expect(driver.hotkeyCalls.isEmpty)
-        #expect(events == [.keyDown, .keyUp])
+        // Command goes down and up as its own key around the chord.
+        #expect(events == [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
         #expect(result.strategy == .synthFirst)
         #expect(result.path == .synth)
         #expect(result.fallbackReason == nil)

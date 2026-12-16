@@ -77,7 +77,7 @@ struct HotkeyServiceForegroundReleaseTests {
     }
 
     @Test
-    func `cancellation during foreground preparation posts no events`() async throws {
+    func `cancellation during foreground preparation posts no events`() async {
         let fixture = ForegroundHotkeyFixture()
         defer { fixture.removeCoordinationDirectory() }
         let service = fixture.makeService()
@@ -96,7 +96,7 @@ struct HotkeyServiceForegroundReleaseTests {
     }
 
     @Test(arguments: ["", "shift", "cmd,unknown-key", "a,b"])
-    func `invalid foreground chord posts no events`(keys: String) async throws {
+    func `invalid foreground chord posts no events`(keys: String) async {
         let fixture = ForegroundHotkeyFixture()
         defer { fixture.removeCoordinationDirectory() }
 
@@ -108,7 +108,7 @@ struct HotkeyServiceForegroundReleaseTests {
     }
 
     @Test
-    func `overflowing foreground hold posts no events`() async throws {
+    func `overflowing foreground hold posts no events`() async {
         let fixture = ForegroundHotkeyFixture()
         defer { fixture.removeCoordinationDirectory() }
 
@@ -166,7 +166,9 @@ private final class ForegroundHotkeyFixture {
                 }
             },
             desktopOperationExecutor: DesktopOperationExecutor(
-                laneCoordinator: DesktopOperationLaneCoordinator(coordinationRootURL: self.coordinationRoot)))
+                laneCoordinator: DesktopOperationLaneCoordinator(coordinationRootURL: self.coordinationRoot)),
+            // These tests cover the flags-only kill switch (`PEEKABOO_MODIFIER_KEY_MODE=flags`).
+            modifierKeyMode: { _ in .flags })
     }
 
     func removeCoordinationDirectory() {

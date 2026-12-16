@@ -517,3 +517,9 @@ struct SyntheticInputDriver: SyntheticInputDriving {
         try InputDriver.hotkey(keys: keys, holdDuration: holdDuration)
     }
 }
+
+extension SyntheticInputDriver: ForegroundKeyboardEventPosting {
+    func postForegroundKeyboardEvent(_ event: CGEvent) {
+        event.post(tap: .cghidEventTap)
+    }
+}
