@@ -40,6 +40,7 @@ struct ActivityIndicatorWireTests {
             [kCGWindowName as String: "Inbox", kCGWindowNumber as String: NSNumber(value: 10)],
             [
                 kCGWindowName as String: PhantomCursorEndpoint.windowTitle,
+                kCGWindowOwnerName as String: "peekaboo",
                 kCGWindowNumber as String: NSNumber(value: 77),
             ],
             [kCGWindowNumber as String: NSNumber(value: 11)],
@@ -55,40 +56,46 @@ struct ActivityIndicatorWireTests {
             [kCGWindowName as String: "Inbox", kCGWindowOwnerPID as String: NSNumber(value: 10)],
             [
                 kCGWindowName as String: PhantomCursorEndpoint.windowTitle,
+                kCGWindowOwnerName as String: "peekaboo",
                 kCGWindowOwnerPID as String: NSNumber(value: 501),
                 kCGWindowIsOnscreen as String: false,
             ],
             [
                 kCGWindowName as String: PhantomCursorEndpoint.windowTitle,
+                kCGWindowOwnerName as String: "peekaboo",
                 kCGWindowOwnerPID as String: NSNumber(value: 502),
             ],
         ]
         #expect(PhantomCursorEndpoint.overlayOwnerPIDs(in: windows) == [501, 502])
     }
 
-    /// The system screencapture tool cannot exclude windows: it may run only while no renderer exists, never by
-    /// hiding the pill (that would hide it mid-action, for this process or another).
+    /// The system screencapture tool cannot exclude windows. Under the capture lock no pill can appear, so it
+    /// may run while no overlay is on screen; an overlay on screen, or an unreadable window list, refuses it.
     @Test
-    func `the classic engine runs only while no overlay renderer exists`() {
-        #expect(PhantomCursorEndpoint.classicCaptureAllowed(overlayOwners: []))
-        #expect(!PhantomCursorEndpoint.classicCaptureAllowed(overlayOwners: [501]))
+    func `the classic engine runs only while no overlay is on screen`() {
+        #expect(PhantomCursorEndpoint.classicCaptureAllowed(onScreenOverlays: []))
+        #expect(!PhantomCursorEndpoint.classicCaptureAllowed(onScreenOverlays: [77]))
+        #expect(!PhantomCursorEndpoint.classicCaptureAllowed(onScreenOverlays: nil))
     }
 
-    /// ScreenCaptureKit excludes every renderer process, which covers its windows that appear later. A renderer
-    /// it cannot list, or a failed listing, refuses the capture rather than risk the pill in it.
+    /// ScreenCaptureKit excludes every renderer it lists, which covers its windows that appear later. Only a
+    /// renderer with an overlay on screen that cannot be excluded refuses the capture; an unknown renderer set
+    /// refuses too.
     @Test(arguments: OverlayExclusionCase.allCases)
     func `screen capture excludes every renderer or refuses`(_ item: OverlayExclusionCase) {
         #expect(PhantomCursorEndpoint.applicationsToExclude(
-            overlayOwners: item.owners,
+            renderers: item.renderers,
+            onScreenOwners: item.onScreen,
             listedApplications: item.listed) == item.expected)
     }
 }
 
-/// An overlay window is known by its title, or, where the title is hidden (a process without Screen Recording
-/// reads no titles), by its owner: the `peekaboo` renderer process above the normal window layer.
+/// Without a registry entry, an overlay window is the `peekaboo` binary's window with the overlay title, or with no
+/// readable title (no Screen Recording) above the normal window layer.
 struct OverlayWindowRecognitionTests {
     @Test(arguments: [
-        (PhantomCursorEndpoint.windowTitle, "anything", 0, true),
+        (PhantomCursorEndpoint.windowTitle, "peekaboo", 0, true),
+        (PhantomCursorEndpoint.windowTitle, "Pages", 0, false),
         ("", "peekaboo", 102, true),
         ("", "peekaboo", 0, false),
         ("", "Peekaboo", 102, false),
@@ -141,27 +148,42 @@ struct PhantomCursorSpawnBackoffTests {
 enum OverlayExclusionCase: CaseIterable, Sendable {
     case noRenderer
     case allListed
-    case listingFailed
-    case rendererNotListed
+    case unknownRenderers
+    case hiddenRendererNotListed
+    case visibleRendererNotListed
+    case listingFailedNothingVisible
+    case listingFailedPillVisible
 
-    var owners: Set<pid_t> {
-        self == .noRenderer ? [] : [501, 502]
+    var renderers: Set<pid_t>? {
+        switch self {
+        case .noRenderer: []
+        case .unknownRenderers: nil
+        default: [501, 502]
+        }
+    }
+
+    var onScreen: Set<pid_t> {
+        switch self {
+        case .visibleRendererNotListed, .listingFailedPillVisible: [502]
+        case .allListed: [501]
+        default: []
+        }
     }
 
     var listed: Set<pid_t>? {
         switch self {
-        case .noRenderer: nil
-        case .allListed: [10, 501, 502]
-        case .listingFailed: nil
-        case .rendererNotListed: [10, 501]
+        case .listingFailedNothingVisible, .listingFailedPillVisible: nil
+        case .hiddenRendererNotListed, .visibleRendererNotListed: [10, 501]
+        default: [10, 501, 502]
         }
     }
 
     var expected: Set<pid_t>? {
         switch self {
-        case .noRenderer: []
+        case .noRenderer, .listingFailedNothingVisible: []
         case .allListed: [501, 502]
-        case .listingFailed, .rendererNotListed: nil
+        case .hiddenRendererNotListed: [501]
+        case .unknownRenderers, .visibleRendererNotListed, .listingFailedPillVisible: nil
         }
     }
 }

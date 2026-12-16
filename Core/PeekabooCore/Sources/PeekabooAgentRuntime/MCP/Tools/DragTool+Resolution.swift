@@ -188,10 +188,11 @@ enum DragWindowChrome {
     /// Windows that can be seen: transparent and degenerate helper windows and Peekaboo's own click-through
     /// overlays (phantom cursor, activity pill) are skipped.
     static func visibleWindows(from list: [[String: Any]]) -> [LiveWindow] {
-        list.compactMap { info in
+        let renderers = PhantomCursorEndpoint.registeredRendererPIDs()
+        return list.compactMap { info in
             guard let layer = info[kCGWindowLayer as String] as? Int,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  !PhantomCursorEndpoint.isOverlayWindow(info),
+                  !PhantomCursorEndpoint.isOverlayWindow(info, renderers: renderers),
                   let number = info[kCGWindowNumber as String] as? Int,
                   let boundsInfo = info[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: boundsInfo as CFDictionary),

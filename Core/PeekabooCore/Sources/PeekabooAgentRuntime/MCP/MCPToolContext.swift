@@ -359,6 +359,11 @@ extension MCPToolContext {
         tool: any MCPTool,
         arguments: ToolArguments) async throws -> ToolResponse
     {
+        // A batch step names its app on the running action's pill (the call's own label is unchanged).
+        await MCPActivityIndicator.relabel(
+            toolName: tool.name,
+            arguments: arguments,
+            snapshotApp: { await self.uiSnapshots.getSnapshot(id: $0)?.applicationName })
         if let clickArguments = MCPActionPressRedirect.clickArguments(toolName: tool.name, arguments: arguments),
            self.executionAuthority.rejection(toolName: tool.name, arguments: arguments) != nil
         {

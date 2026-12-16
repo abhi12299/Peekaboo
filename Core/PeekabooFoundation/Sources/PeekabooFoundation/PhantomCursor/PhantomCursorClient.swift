@@ -27,6 +27,9 @@ public enum PhantomCursorClient {
         let owner = getpid()
         let path = PhantomCursorEndpoint.socketPath(owner: owner)
         let deadline = Date().addingTimeInterval(timeout)
+        // During a cool-down after a renderer failed (did not start or did not answer), spawning requests (the
+        // pill's begin) return at once instead of waiting again.
+        if spawnIfNeeded, !self.state.maySpawn() { return false }
 
         var fd = PhantomCursorSocket.connect(path: path)
         if fd == nil {
@@ -39,7 +42,6 @@ public enum PhantomCursorClient {
             if fd == nil { self.state.recordFailure() }
         }
         guard let fd else { return false }
-        self.state.recordSuccess()
         defer { close(fd) }
 
         let remaining = deadline.timeIntervalSinceNow
@@ -48,7 +50,12 @@ public enum PhantomCursorClient {
         guard PhantomCursorSocket.writeLine(payload, fd: fd),
               let line = PhantomCursorSocket.readLine(fd: fd),
               let reply = try? JSONDecoder().decode(PhantomCursorReply.self, from: line)
-        else { return false }
+        else {
+            // Connected but no answer: a stuck renderer. Only an answer proves it works.
+            self.state.recordFailure()
+            return false
+        }
+        self.state.recordSuccess()
         return reply.ok
     }
 
@@ -99,6 +106,10 @@ public enum PhantomCursorClient {
         return true
     }
 
+    static func resetSpawnStateForTesting() {
+        self.state.reset()
+    }
+
     static func hostExecutablePath() -> String? {
         let environment = ProcessInfo.processInfo.environment
         if let override = environment[PhantomCursorEndpoint.hostPathVariable], !override.isEmpty {
@@ -125,6 +136,13 @@ public enum PhantomCursorClient {
 
         func recordSuccess() {
             self.lock.withLock { self.backoff.recordSuccess() }
+        }
+
+        func reset() {
+            self.lock.withLock {
+                self.backoff = PhantomCursorSpawnBackoff()
+                self.lastSpawn = .distantPast
+            }
         }
 
         /// Allows one spawn per 2 seconds; concurrent callers poll the socket instead of spawning again.

@@ -148,6 +148,7 @@ struct WindowEnumerationContext {
             return nil
         }
 
+        let renderers = PhantomCursorEndpoint.registeredRendererPIDs()
         var windowIndex = 0
         var windows: [ServiceWindowInfo] = []
         var ownerRowCount = 0
@@ -158,7 +159,7 @@ struct WindowEnumerationContext {
         for windowInfo in windowList {
             guard let ownerPID = windowInfo[kCGWindowOwnerPID as String] as? pid_t,
                   ownerPID == self.app.processIdentifier,
-                  !PhantomCursorEndpoint.isOverlayWindow(windowInfo)
+                  !PhantomCursorEndpoint.isOverlayWindow(windowInfo, renderers: renderers)
             else {
                 continue
             }

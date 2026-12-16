@@ -131,7 +131,7 @@ final class PhantomCursorRenderer {
         case .ping:
             reply(PhantomCursorReply(ok: true))
         case .activityBegin:
-            // The pill is ordered in before the reply, so a capture that follows already sees and excludes it.
+            // The pill appears under the capture lock (never during a capture); a capture excludes it after.
             self.pill.begin(id: request.activityID ?? "", label: request.label)
             reply(PhantomCursorReply(ok: true))
         case .activityEnd:

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PeekabooAutomationKit
 import TachikomaMCP
@@ -84,14 +85,31 @@ struct MCPActivityIndicatorTests {
             }
         }
 
-        let begins = sink.events.filter { $0.hasPrefix("begin") }.count
-        #expect(begins >= 2)
+        #expect(sink.events.first == "begin -")
+        #expect(sink.events.contains("refresh -"))
         #expect(Set(sink.ids).count == 1)
         #expect(sink.events.last == "end")
     }
 }
 
 extension MCPActivityIndicatorTests {
+    /// batch runs its steps inside one action: each step's target names the pill as the step starts.
+    @Test
+    func `a batch step names its app on the running action`() async {
+        let sink = RecordingActivitySink()
+
+        await MCPActivityIndicator.$sink.withValue(sink) {
+            await MCPActivityIndicator.around(toolName: "batch", arguments: ToolArguments(raw: [:])) {
+                await MCPActivityIndicator.relabel(
+                    toolName: "see",
+                    arguments: ToolArguments(raw: ["app_target": "Safari"]))
+            }
+        }
+
+        #expect(sink.events == ["begin -", "refresh Safari", "end"])
+        #expect(Set(sink.ids).count == 1)
+    }
+
     /// The pill names the app from the arguments each tool really takes: app, app_target (not a screen), the app
     /// tool's name and to, drag's to_app, a pid, or the app of the snapshot or window the call is routed through.
     @Test(arguments: LabelCase.allCases)
@@ -158,17 +176,22 @@ final class RecordingActivitySink: MCPActivitySink, @unchecked Sendable {
     }
 
     func begin(id: String, label: String?) async {
-        if let beginDelay { try? await Task.sleep(for: beginDelay) }
         self.lock.withLock { self.recorded.append(("begin \(label ?? "-")", id)) }
     }
 
     func end(id: String) async {
         self.lock.withLock { self.recorded.append(("end", id)) }
     }
+
+    func refresh(id: String, label: String?) async {
+        if let beginDelay { try? await Task.sleep(for: beginDelay) }
+        self.lock.withLock { self.recorded.append(("refresh \(label ?? "-")", id)) }
+    }
 }
 
 enum LabelCase: CaseIterable, Sendable {
     case appTarget, appTargetIndex, appTargetScreen, appTargetFrontmost, appToolName, appToolSwitch, dragToApp
+    case screenSharing
     case snapshot, coordinateReference, windowID, nothing
 
     var tool: String {
@@ -176,7 +199,7 @@ enum LabelCase: CaseIterable, Sendable {
         case .appToolName, .appToolSwitch: "app"
         case .dragToApp: "drag"
         case .snapshot, .coordinateReference: "click"
-        case .appTarget, .appTargetIndex, .appTargetScreen, .appTargetFrontmost: "see"
+        case .appTarget, .appTargetIndex, .appTargetScreen, .appTargetFrontmost, .screenSharing: "see"
         case .windowID, .nothing: "type"
         }
     }
@@ -187,6 +210,7 @@ enum LabelCase: CaseIterable, Sendable {
         case .appTargetIndex: ["app_target": "Safari:2"]
         case .appTargetScreen: ["app_target": "screen:0"]
         case .appTargetFrontmost: ["app_target": "frontmost"]
+        case .screenSharing: ["app_target": "Screen Sharing"]
         case .appToolName: ["action": "launch", "name": "Notes"]
         case .appToolSwitch: ["action": "switch", "to": "Finder"]
         case .dragToApp: ["to_app": "Trash"]
@@ -200,7 +224,9 @@ enum LabelCase: CaseIterable, Sendable {
     var expected: String? {
         switch self {
         case .appTarget, .appTargetIndex: "Safari"
-        case .appTargetScreen, .appTargetFrontmost, .nothing: nil
+        case .appTargetScreen, .nothing: nil
+        case .appTargetFrontmost: NSWorkspace.shared.frontmostApplication?.localizedName
+        case .screenSharing: "Screen Sharing"
         case .appToolName: "Notes"
         case .appToolSwitch: "Finder"
         case .dragToApp: "Trash"

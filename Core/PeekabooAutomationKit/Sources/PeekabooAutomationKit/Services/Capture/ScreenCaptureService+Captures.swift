@@ -4,16 +4,34 @@ import PeekabooFoundation
 
 @MainActor
 extension ScreenCaptureService {
-    /// The classic engine shells out to `screencapture`, which cannot exclude windows. While any Peekaboo overlay
-    /// renderer exists (the activity pill or a phantom cursor, of any process), it refuses, so the fallback runner
-    /// uses ScreenCaptureKit, which excludes them. Overlays are never hidden for a capture.
+    /// The classic engine shells out to `screencapture`, which cannot exclude windows. It runs under the overlay
+    /// capture lock (no pill can appear meanwhile) and refuses while a Peekaboo overlay (the activity pill or a
+    /// phantom cursor, of any process) is on screen, so an auto capture uses ScreenCaptureKit, which excludes it.
+    /// Overlays are never hidden for a capture.
     nonisolated static func requireClassicCaptureCanExcludeOverlays() throws {
-        guard PhantomCursorEndpoint.classicCaptureAllowed(overlayOwners: PhantomCursorEndpoint.liveOverlayOwnerPIDs())
-        else {
+        guard self.classicCaptureCanExcludeOverlays else {
             throw OperationError.captureFailed(
-                reason: "The classic screencapture engine cannot exclude Peekaboo's overlay (the activity pill). " +
-                    "Use the ScreenCaptureKit engine, or set PEEKABOO_ACTIVITY_INDICATOR=0.")
+                reason: "The classic screencapture engine cannot exclude Peekaboo's overlay (the activity pill), " +
+                    "which is on screen. Use the ScreenCaptureKit engine, or set PEEKABOO_ACTIVITY_INDICATOR=0.")
         }
+    }
+
+    nonisolated static var classicCaptureCanExcludeOverlays: Bool {
+        let onScreen = PhantomCursorEndpoint.liveOverlayOwnerPIDs()
+            .flatMap { PhantomCursorEndpoint.onScreenOverlayWindowIDs(renderers: $0) }
+        return PhantomCursorEndpoint.classicCaptureAllowed(onScreenOverlays: onScreen)
+    }
+
+    /// Runs `body` holding the overlay capture lock shared, so no pill appears until the image is taken.
+    nonisolated static func withOverlayCaptureLock<T: Sendable>(
+        _ body: () async throws -> T) async throws -> T
+    {
+        let lock = await Task.detached { OverlayCaptureLock.beginCapture(timeout: 2) }.value
+        guard let lock else {
+            throw OperationError.captureFailed(reason: "A Peekaboo overlay was being shown; try the capture again.")
+        }
+        defer { OverlayCaptureLock.end(lock) }
+        return try await body()
     }
 
     func captureScreenImpl(
@@ -32,18 +50,20 @@ extension ScreenCaptureService {
             { api in
                 switch api {
                 case .modern:
-                    return try await self.modernOperator.captureScreen(
+                    try await self.modernOperator.captureScreen(
                         displayIndex: displayIndex,
                         correlationId: correlationId,
                         visualizerMode: visualizerMode,
                         scale: scale)
                 case .legacy:
-                    try Self.requireClassicCaptureCanExcludeOverlays()
-                    return try await self.legacyOperator.captureScreen(
-                        displayIndex: displayIndex,
-                        correlationId: correlationId,
-                        visualizerMode: visualizerMode,
-                        scale: scale)
+                    try await Self.withOverlayCaptureLock {
+                        try Self.requireClassicCaptureCanExcludeOverlays()
+                        return try await self.legacyOperator.captureScreen(
+                            displayIndex: displayIndex,
+                            correlationId: correlationId,
+                            visualizerMode: visualizerMode,
+                            scale: scale)
+                    }
                 }
             }
         }
@@ -151,16 +171,18 @@ extension ScreenCaptureService {
             { api in
                 switch api {
                 case .modern:
-                    return try await self.modernOperator.captureArea(
+                    try await self.modernOperator.captureArea(
                         rect,
                         correlationId: correlationId,
                         scale: scale)
                 case .legacy:
-                    try Self.requireClassicCaptureCanExcludeOverlays()
-                    return try await self.legacyOperator.captureArea(
-                        rect,
-                        correlationId: correlationId,
-                        scale: scale)
+                    try await Self.withOverlayCaptureLock {
+                        try Self.requireClassicCaptureCanExcludeOverlays()
+                        return try await self.legacyOperator.captureArea(
+                            rect,
+                            correlationId: correlationId,
+                            scale: scale)
+                    }
                 }
             }
         }

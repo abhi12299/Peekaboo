@@ -176,13 +176,17 @@ Activity indicator:
   It hides 1.5 s after the last action; each call refreshes itself while it runs, and a call whose end is lost
   expires after 120 s. It takes no focus, lets clicks through, adds no accessibility element, shows on every Space
   and over full-screen apps, and is drawn by the same hidden helper process as the phantom cursor. The helper and
-  its panels are left out of app and window lists and of the covered-target check.
-- Peekaboo's own screenshots never contain it. ScreenCaptureKit screen and area captures exclude every overlay
-  helper process (also a pill that appears during the capture) and refuse when one cannot be excluded. The
-  system `screencapture` engine (tried first in `auto` mode) cannot exclude windows, so it refuses while any
-  overlay helper runs and the capture uses ScreenCaptureKit. With `PEEKABOO_CAPTURE_ENGINE=classic` such a
-  capture fails; the pill is never hidden for a capture.
-- A helper that cannot start is not retried for 60 s, so it costs one wait, not one per tool call.
+  its panels are left out of app lookups, app and window lists, and the covered-target check. The helper is
+  known by its lock file (with its PID inside), not by a window title.
+- Peekaboo's own screenshots never contain it. Captures hold a shared lock, and a hidden pill appears only
+  after taking that lock, so no pill appears during a capture. ScreenCaptureKit screen and area captures
+  exclude every helper process (its windows, also ones it shows later) and refuse when a helper with an overlay
+  on screen cannot be excluded. The system `screencapture` engine (tried first in `auto` mode) cannot exclude
+  windows, so it refuses while an overlay is on screen and the capture uses ScreenCaptureKit; live region
+  capture does not prefer it then. With `PEEKABOO_CAPTURE_ENGINE=classic`, screen and area captures fail while
+  the pill shows (during every MCP desktop tool call, also for another process's capture while any agent's
+  pill shows). The pill is never hidden for a capture.
+- A helper that cannot start or does not answer is not waited for again for 60 s.
 - `PEEKABOO_ACTIVITY_INDICATOR=0`: turn the pill off.
 
 ## Verify client setup

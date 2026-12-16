@@ -5,6 +5,8 @@ import TachikomaMCP
 
 protocol MCPActivitySink: Sendable {
     func begin(id: String, label: String?) async
+    /// Keeps a running action alive or renames it; never starts a renderer.
+    func refresh(id: String, label: String?) async
     func end(id: String) async
 }
 
@@ -25,6 +27,51 @@ public enum MCPActivityIndicator {
     @TaskLocal static var sink: (any MCPActivitySink)?
     /// How often a running call refreshes its action; well under the pill's 120 s watchdog. Test seam.
     @TaskLocal static var refreshInterval: Duration = .seconds(60)
+    /// The action of the call this task runs, so a batch step can name its app on it.
+    @TaskLocal static var current: Activity?
+
+    final class Activity: @unchecked Sendable {
+        let id: String
+        let sink: any MCPActivitySink
+        private let lock = NSLock()
+        private var storedLabel: String?
+
+        init(id: String, sink: any MCPActivitySink, label: String?) {
+            self.id = id
+            self.sink = sink
+            self.storedLabel = label
+        }
+
+        var label: String? {
+            self.lock.withLock { self.storedLabel }
+        }
+
+        /// Sets the label; false when it was already that.
+        func setLabel(_ label: String) -> Bool {
+            self.lock.withLock {
+                guard self.storedLabel != label else { return false }
+                self.storedLabel = label
+                return true
+            }
+        }
+    }
+
+    /// Names the app of a step that runs inside the current action (a batch step) on that action.
+    static func relabel(
+        toolName: String,
+        arguments: ToolArguments,
+        snapshotApp: (String) async -> String? = { _ in nil }) async
+    {
+        guard let activity = self.current, self.desktopTools.contains(toolName),
+              let label = await self.label(
+                  toolName: toolName,
+                  arguments: arguments,
+                  snapshotApp: snapshotApp,
+                  windowOwner: self.windowOwnerName),
+              activity.setLabel(label)
+        else { return }
+        await activity.sink.refresh(id: activity.id, label: label)
+    }
 
     private static let installed = InstalledSink()
 
@@ -55,13 +102,14 @@ public enum MCPActivityIndicator {
             snapshotApp: snapshotApp,
             windowOwner: self.windowOwnerName)
         await sink.begin(id: id, label: label)
+        let activity = Activity(id: id, sink: sink, label: label)
         // A long call refreshes its action, so the pill's watchdog only expires actions whose end was lost.
         let interval = self.refreshInterval
         let refresh = Task.detached {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled else { return }
-                await sink.begin(id: id, label: label)
+                await sink.refresh(id: id, label: activity.label)
             }
         }
         // A refresh begin still in flight must reach the pill before the end, or it would start the action again.
@@ -71,7 +119,7 @@ public enum MCPActivityIndicator {
             await sink.end(id: id)
         }
         do {
-            let result = try await body()
+            let result = try await self.$current.withValue(activity) { try await body() }
             await finish()
             return result
         } catch {
@@ -115,7 +163,9 @@ public enum MCPActivityIndicator {
 
     static func appName(fromTarget target: String) -> String? {
         let lowered = target.lowercased()
-        guard !lowered.hasPrefix("screen"), !["frontmost", "menubar", "desktop"].contains(lowered) else { return nil }
+        if lowered == "frontmost" { return NSWorkspace.shared.frontmostApplication?.localizedName }
+        guard lowered != "screen", !lowered.hasPrefix("screen:"), !["menubar", "desktop"].contains(lowered)
+        else { return nil }
         if lowered.hasPrefix("pid:"), let pid = pid_t(target.dropFirst(4)) {
             return NSRunningApplication(processIdentifier: pid)?.localizedName
         }
@@ -155,6 +205,13 @@ struct RendererActivitySink: MCPActivitySink {
             PhantomCursorRequest(kind: .activityBegin, label: label, activityID: id),
             timeout: 2.0,
             spawnIfNeeded: true)
+    }
+
+    func refresh(id: String, label: String?) async {
+        await PhantomCursorClient.send(
+            PhantomCursorRequest(kind: .activityBegin, label: label, activityID: id),
+            timeout: 0.3,
+            spawnIfNeeded: false)
     }
 
     func end(id: String) async {

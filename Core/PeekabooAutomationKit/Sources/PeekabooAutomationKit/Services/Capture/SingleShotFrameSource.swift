@@ -34,7 +34,13 @@ final class SingleShotFrameSource: CaptureFrameSource {
         let scalePlan = Self.scalePlan(for: display, preference: request.scale)
         let scaleFactor = scalePlan.outputScale
 
-        // Peekaboo overlays (any agent's pill or phantom cursor) must never appear in the agent's own captures.
+        // Peekaboo overlays (any agent's pill or phantom cursor) must never appear in the agent's own captures:
+        // the lock keeps a hidden pill from appearing until the image is taken, the filter excludes the rest.
+        let lock = await Task.detached { OverlayCaptureLock.beginCapture(timeout: 2) }.value
+        guard let lock else {
+            throw OperationError.captureFailed(reason: "A Peekaboo overlay was being shown; try the capture again.")
+        }
+        defer { OverlayCaptureLock.end(lock) }
         let filter = try await Self.overlayExcludingFilter(display: display)
         let config = SCStreamConfiguration()
         config.sourceRect = sourceRect
@@ -86,22 +92,36 @@ final class SingleShotFrameSource: CaptureFrameSource {
             frameWidth: display.frame.width)
     }
 
-    /// A display filter that excludes every overlay renderer process (its windows on screen now and any it orders
-    /// in later). Costs one window-list read when no renderer exists. Refuses when a renderer cannot be excluded.
+    /// A display filter that excludes every overlay renderer process ScreenCaptureKit lists (its windows on
+    /// screen now and any it orders in later). Refuses when the renderers are unknown or one with an overlay on
+    /// screen cannot be excluded. Cancellation and transient ScreenCaptureKit errors propagate, so the fallback
+    /// runner can retry them.
     static func overlayExcludingFilter(display: SCDisplay) async throws -> SCContentFilter {
-        let owners = PhantomCursorEndpoint.liveOverlayOwnerPIDs()
-        guard !owners.isEmpty else { return SCContentFilter(display: display, excludingWindows: []) }
-        let content = try? await ScreenCaptureKitCaptureGate.shareableContent(
-            excludingDesktopWindows: true,
-            onScreenWindowsOnly: false)
-        guard let content,
+        let renderers = PhantomCursorEndpoint.liveOverlayOwnerPIDs()
+        if renderers?.isEmpty == true { return SCContentFilter(display: display, excludingWindows: []) }
+        var content: SCShareableContent?
+        do {
+            content = try await ScreenCaptureKitCaptureGate.shareableContent(
+                excludingDesktopWindows: true,
+                onScreenWindowsOnly: false)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch where ScreenCaptureKitTransientError.retryDelayNanoseconds(after: error) != nil {
+            throw error
+        } catch {
+            content = nil
+        }
+        let onScreenOwners = renderers.flatMap { PhantomCursorEndpoint.onScreenOverlayOwnerPIDs(renderers: $0) }
+        guard let onScreenOwners,
               let excluded = PhantomCursorEndpoint.applicationsToExclude(
-                  overlayOwners: owners,
-                  listedApplications: Set(content.applications.map(\.processID)))
+                  renderers: renderers,
+                  onScreenOwners: onScreenOwners,
+                  listedApplications: content.map { Set($0.applications.map(\.processID)) })
         else {
             throw OperationError.captureFailed(
                 reason: "Peekaboo's overlay (the activity pill) could not be excluded from the capture; try again.")
         }
+        guard let content, !excluded.isEmpty else { return SCContentFilter(display: display, excludingWindows: []) }
         return SCContentFilter(
             display: display,
             excludingApplications: content.applications.filter { excluded.contains($0.processID) },

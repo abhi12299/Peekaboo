@@ -115,6 +115,33 @@ struct ActivityPillTests {
 }
 
 extension ActivityPillTests {
+    /// A hidden pill appears only once it holds the capture lock, so it never appears during a capture; it tries
+    /// again shortly while a capture runs. A pill already on screen updates its text without waiting.
+    @Test
+    func `a hidden pill waits for a running capture before it appears`() {
+        let surface = FakePillSurface()
+        let clock = ManualPillClock()
+        var captureRunning = true
+        var gateCalls = 0
+        let pill = ActivityPillController(surface: surface, schedule: clock.schedule) { show in
+            gateCalls += 1
+            guard !captureRunning else { return false }
+            show()
+            return true
+        }
+
+        pill.begin(id: "a", label: nil)
+        #expect(surface.events.isEmpty)
+
+        captureRunning = false
+        clock.fire(delay: ActivityPillController.showRetry)
+        #expect(surface.events == ["show Peekaboo is active"])
+
+        pill.begin(id: "b", label: "Notes")
+        #expect(surface.events.last == "show Peekaboo is active · Notes")
+        #expect(gateCalls == 2)
+    }
+
     /// Hiding the phantom cursor (before a foreground click) must leave the pill alone: the user needs it most
     /// while the real pointer moves.
     @Test
@@ -181,6 +208,14 @@ final class ManualPillClock {
         let token = ActivityPillController.Cancellation()
         self.items.append(Item(delay: delay, work: work, token: token))
         return token
+    }
+
+    func fire(delay: TimeInterval) {
+        let due = self.pending.filter { $0.delay == delay }
+        for item in due {
+            item.token.cancel()
+            item.work()
+        }
     }
 
     func fireAll() {

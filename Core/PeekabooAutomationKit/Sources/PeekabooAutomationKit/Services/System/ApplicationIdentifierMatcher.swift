@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PeekabooFoundation
 
 /// One authoritative application-selector grammar shared by discovery and receipt validation.
 public enum ApplicationIdentifierMatcher {
@@ -116,8 +117,13 @@ public enum ApplicationIdentifierMatcher {
 
     public static func resolution(
         for identifier: String,
-        in candidates: [Candidate]) throws -> Resolution?
+        in allCandidates: [Candidate]) throws -> Resolution?
     {
+        // Peekaboo's own overlay renderer (the pill helper, a process named peekaboo) is never an app to select.
+        let renderers = PhantomCursorEndpoint.registeredRendererPIDs()
+        let candidates = renderers.isEmpty
+            ? allCandidates
+            : allCandidates.filter { !renderers.contains($0.processIdentifier) }
         guard candidates.count <= self.maximumProofCandidateCount else {
             throw ResolutionError.candidateSetTooLarge(candidates.count)
         }

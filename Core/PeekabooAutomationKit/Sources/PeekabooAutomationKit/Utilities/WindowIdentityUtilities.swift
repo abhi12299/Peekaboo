@@ -269,7 +269,11 @@ public final class WindowIdentityService {
             return nil
         }
 
-        return windowDicts.compactMap(Self.windowIdentityInfo(from:))
+        // Peekaboo's overlay panels (pill, phantom cursor) are not windows to automate.
+        let renderers = PhantomCursorEndpoint.registeredRendererPIDs()
+        return windowDicts
+            .filter { !PhantomCursorEndpoint.isOverlayWindow($0, renderers: renderers) }
+            .compactMap(Self.windowIdentityInfo(from:))
     }
 
     // MARK: - Existence
@@ -372,9 +376,7 @@ public final class WindowIdentityService {
     }
 
     private nonisolated static func windowIdentityInfo(from window: [String: Any]) -> WindowIdentityInfo? {
-        // Peekaboo's overlay panels (pill, phantom cursor) are not windows to automate.
-        guard !PhantomCursorEndpoint.isOverlayWindow(window),
-              let windowID = self.windowID(from: window),
+        guard let windowID = self.windowID(from: window),
               let ownerPID = self.ownerPID(from: window)
         else {
             return nil

@@ -17,8 +17,8 @@ public enum PhantomCursorHost {
               kill(owner, 0) == 0
         else { exit(EX_USAGE) }
 
-        let lockFD = open(PhantomCursorEndpoint.hostLockPath(owner: owner), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { exit(0) }
+        // The held lock, with this PID inside, is how other processes know this is a live overlay renderer.
+        guard PhantomCursorEndpoint.registerRenderer(owner: owner) != nil else { exit(0) }
         signal(SIGPIPE, SIG_IGN)
 
         let app = NSApplication.shared

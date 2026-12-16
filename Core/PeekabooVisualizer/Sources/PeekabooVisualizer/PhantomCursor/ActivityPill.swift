@@ -18,6 +18,18 @@ final class ActivityPillController {
     static let linger: TimeInterval = 1.5
     static let watchdog: TimeInterval = 120
     static let title = "Peekaboo is active"
+    /// How soon a hidden pill tries again to appear while a capture holds the lock.
+    static let showRetry: TimeInterval = 0.02
+
+    /// Runs `show` only while holding the overlay capture lock exclusively; false while a capture runs.
+    typealias ShowGate = @MainActor (() -> Void) -> Bool
+
+    static let captureLockGate: ShowGate = { show in
+        guard let lock = OverlayCaptureLock.tryBeginShowing() else { return false }
+        defer { OverlayCaptureLock.end(lock) }
+        show()
+        return true
+    }
 
     final class Cancellation {
         private(set) var isCancelled = false
@@ -36,6 +48,9 @@ final class ActivityPillController {
 
     private let surface: any ActivityPillSurface
     private let schedule: Schedule
+    private let gate: ShowGate
+    private var isShown = false
+    private var showRetryWork: Cancellation?
     private var actions: [String: Action] = [:]
     private var nextOrder = 0
     private var hideWork: Cancellation?
@@ -44,9 +59,14 @@ final class ActivityPillController {
         !self.actions.isEmpty
     }
 
-    init(surface: any ActivityPillSurface, schedule: @escaping Schedule) {
+    init(
+        surface: any ActivityPillSurface,
+        schedule: @escaping Schedule,
+        gate: @escaping ShowGate = ActivityPillController.captureLockGate)
+    {
         self.surface = surface
         self.schedule = schedule
+        self.gate = gate
     }
 
     /// Starts action `id`, or refreshes its watchdog when it is already running.
@@ -64,7 +84,29 @@ final class ActivityPillController {
             order: previous?.order ?? self.nextOrder,
             label: trimmed.flatMap { $0.isEmpty ? nil : String($0.prefix(48)) },
             watchdog: watchdog)
-        self.surface.show(text: self.text)
+        self.present()
+    }
+
+    /// Shows the current text. A pill on screen updates at once; a hidden one appears only under the capture lock
+    /// (never during a capture) and tries again shortly while a capture runs.
+    private func present() {
+        guard !self.isShown else {
+            self.surface.show(text: self.text)
+            return
+        }
+        self.showRetryWork?.cancel()
+        self.showRetryWork = nil
+        let shown = self.gate { [self] in
+            self.surface.show(text: self.text)
+        }
+        if shown {
+            self.isShown = true
+        } else {
+            self.showRetryWork = self.schedule(Self.showRetry) { [weak self] in
+                guard let self, self.isRunning else { return }
+                self.present()
+            }
+        }
     }
 
     /// Ends action `id`; an unknown or already expired ID changes nothing.
@@ -79,10 +121,12 @@ final class ActivityPillController {
             self.hideWork?.cancel()
             self.hideWork = self.schedule(Self.linger) { [weak self] in
                 guard let self, self.actions.isEmpty else { return }
+                self.showRetryWork?.cancel()
+                self.isShown = false
                 self.surface.hide()
             }
         } else {
-            self.surface.show(text: self.text)
+            self.present()
         }
     }
 
@@ -130,7 +174,6 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         self.text.fontSize = self.font.pointSize
         self.text.foregroundColor = NSColor.white.cgColor
         self.text.alignmentMode = .center
-        self.text.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
         self.pill.addSublayer(self.text)
         self.panel.rootLayer?.addSublayer(self.pill)
     }
@@ -147,6 +190,7 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         let textSize = (text as NSString).size(withAttributes: [.font: self.font])
         let width = ceil(textSize.width) + Metrics.padding * 2
         guard let screen = NSScreen.screens.first else { return }
+        self.text.contentsScale = screen.backingScaleFactor
         let frame = NSRect(
             x: screen.frame.midX - width / 2,
             y: screen.visibleFrame.maxY - Metrics.height - Metrics.topGap,

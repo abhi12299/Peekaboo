@@ -20,16 +20,21 @@ struct ScreenCaptureFallbackRunnerTests {
         #expect(ScreenCaptureAPIResolver.resolve(environment: disabled) == [.modern])
     }
 
-    /// The classic screencapture engine cannot exclude windows: while any overlay renderer exists it refuses, so
-    /// an auto capture moves on to ScreenCaptureKit, which excludes the renderer.
+    /// The classic screencapture engine cannot exclude windows: while an overlay is on screen it refuses, so an
+    /// auto capture moves on to ScreenCaptureKit. A renderer with nothing on screen does not stop it (no pill can
+    /// appear during the capture), and live area capture stops preferring it while an overlay shows.
     @Test
-    func `the classic engine refuses while an overlay renderer exists`() throws {
-        try PhantomCursorEndpoint.$overlayOwnersOverride.withValue([]) {
-            try ScreenCaptureService.requireClassicCaptureCanExcludeOverlays()
-        }
-        PhantomCursorEndpoint.$overlayOwnersOverride.withValue([501]) {
-            #expect(throws: OperationError.self) {
+    @MainActor
+    func `the classic engine refuses only while an overlay is on screen`() throws {
+        try PhantomCursorEndpoint.$overlayOwnersOverride.withValue([501]) {
+            try PhantomCursorEndpoint.$onScreenOverlaysOverride.withValue([]) {
                 try ScreenCaptureService.requireClassicCaptureCanExcludeOverlays()
+            }
+            PhantomCursorEndpoint.$onScreenOverlaysOverride.withValue([77]) {
+                #expect(throws: OperationError.self) {
+                    try ScreenCaptureService.requireClassicCaptureCanExcludeOverlays()
+                }
+                #expect(!WatchCaptureFrameProvider.overlaysAllowLegacyAreaCapture)
             }
         }
     }

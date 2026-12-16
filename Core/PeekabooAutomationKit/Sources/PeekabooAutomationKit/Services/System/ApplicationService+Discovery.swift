@@ -33,12 +33,14 @@ extension ApplicationService {
         let identityProvider = self.mutationIdentityObservationProvider
         let eligibilityProvider = self.mutationEligibilityProvider
         let candidateProvider = self.applicationMutationCandidateProvider
+        // The overlay renderer (pill helper) is not an app to act on. Read here: the worker runs outside this task.
+        let renderers = PhantomCursorEndpoint.registeredRendererPIDs()
         return try await self.withApplicationInventoryDeadline { deadline in
             try await self.applicationInventoryWorker.run(
                 seconds: self.remainingInventoryTime(until: deadline))
             {
                 Self.readMutationInventory(
-                    processIdentifiersProvider: processIdentifiersProvider,
+                    processIdentifiersProvider: { processIdentifiersProvider().filter { !renderers.contains($0) } },
                     identityProvider: identityProvider,
                     eligibilityProvider: eligibilityProvider,
                     candidateProvider: candidateProvider)
@@ -165,7 +167,7 @@ extension ApplicationService {
         let identityObservationProvider = self.mutationIdentityObservationProvider
         // Peekaboo's own overlay renderers (the pill and cursor helper) are not apps to automate. Read here: the
         // worker below runs outside this task.
-        let overlayRenderers = PhantomCursorEndpoint.liveOverlayOwnerPIDs()
+        let overlayRenderers = PhantomCursorEndpoint.registeredRendererPIDs()
         let candidates = try await self.applicationInventoryWorker.run(
             seconds: self.remainingInventoryTime(until: overallDeadline))
         {

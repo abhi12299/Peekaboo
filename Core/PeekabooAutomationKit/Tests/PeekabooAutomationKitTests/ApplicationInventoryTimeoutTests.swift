@@ -224,6 +224,27 @@ struct ApplicationInventoryTimeoutTests {
         #expect(output.data.applications.map(\.processIdentifier) == [app])
     }
 
+    /// Selecting an app never picks the overlay renderer: "Peekaboo" means Peekaboo.app, not the pill helper
+    /// (also a process named peekaboo), and with only the helper running nothing matches.
+    @Test(arguments: [true, false])
+    @MainActor
+    func `app selection never resolves to the overlay renderer`(appRunning: Bool) async throws {
+        let renderer = ApplicationIdentifierMatcher.Candidate(
+            processIdentifier: 40020, bundleIdentifier: nil, name: "peekaboo", isRegularApplication: false)
+        let app = ApplicationIdentifierMatcher.Candidate(
+            processIdentifier: 40021, bundleIdentifier: "boo.peekaboo.mac", name: "Peekaboo",
+            isRegularApplication: true)
+        let service = ApplicationService(
+            applicationOpenHandler: { _, _, _ in throw ApplicationInventoryFixtureError.unused },
+            applicationSelectorCandidatesProvider: { appRunning ? [renderer, app] : [renderer] })
+
+        let running = try await PhantomCursorEndpoint.$overlayOwnersOverride.withValue([40020]) {
+            try await service.isApplicationRunning(identifier: "Peekaboo")
+        }
+
+        #expect(running == appRunning)
+    }
+
     @Test
     @MainActor
     func `metadata without a usable name records an omitted inventory row`() async throws {

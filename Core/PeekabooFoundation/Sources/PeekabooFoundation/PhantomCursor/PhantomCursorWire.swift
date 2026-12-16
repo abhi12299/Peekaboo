@@ -19,7 +19,7 @@ public struct PhantomCursorRequest: Codable, Sendable, Equatable {
         case ping
         /// An action that reads or drives the desktop started; show the activity pill. `activityID` names the
         /// action (a repeated begin refreshes its watchdog), `label` the target app. The reply is sent once the
-        /// pill is on screen.
+        /// pill is ordered in, or as soon as it waits for a running capture.
         case activityBegin
         /// Action `activityID` ended; the pill hides shortly after the last one.
         case activityEnd
@@ -116,29 +116,76 @@ public enum PhantomCursorEndpoint {
         return String(label.prefix(48))
     }
 
-    /// The system `screencapture` tool cannot exclude windows, so it may run only while no overlay renderer
-    /// exists. Overlays are never hidden for a capture: that would hide the pill mid-action, and a hide cannot
-    /// reach another process's renderer.
-    public static func classicCaptureAllowed(overlayOwners: Set<pid_t>) -> Bool {
-        overlayOwners.isEmpty
+    /// The system `screencapture` tool cannot exclude windows. Under ``OverlayCaptureLock`` no pill can appear
+    /// during the capture, so it may run while no overlay is on screen. An overlay on screen, or a window list
+    /// that could not be read (nil), refuses it. Overlays are never hidden for a capture.
+    public static func classicCaptureAllowed(onScreenOverlays: Set<CGWindowID>?) -> Bool {
+        onScreenOverlays?.isEmpty ?? false
     }
 
-    /// The renderer processes a ScreenCaptureKit capture excludes: every overlay owner, which also covers a pill
-    /// it orders in after the filter is built. nil when one cannot be excluded (the listing failed or misses it):
-    /// the capture is then refused.
+    /// The renderer processes a ScreenCaptureKit capture excludes: every renderer it lists (that also covers a
+    /// pill the renderer orders in later). nil, so the capture is refused, when the renderers are unknown or one
+    /// with an overlay on screen cannot be excluded. A renderer with nothing on screen and not listed cannot
+    /// show anything during the capture (``OverlayCaptureLock``), so it does not refuse.
     public static func applicationsToExclude(
-        overlayOwners: Set<pid_t>,
+        renderers: Set<pid_t>?,
+        onScreenOwners: Set<pid_t>,
         listedApplications: Set<pid_t>?) -> Set<pid_t>?
     {
-        guard !overlayOwners.isEmpty else { return [] }
-        guard let listedApplications, overlayOwners.isSubset(of: listedApplications) else { return nil }
-        return overlayOwners
+        guard let renderers else { return nil }
+        let listed = listedApplications ?? []
+        guard onScreenOwners.isSubset(of: listed) else { return nil }
+        return renderers.intersection(listed)
     }
+
+    /// Test seam: the endpoint directory.
+    @TaskLocal static var directoryOverride: String?
 
     /// Per-user temporary directory; short enough for `sun_path`.
     static var directory: String {
+        if let directoryOverride { return directoryOverride }
         let path = NSTemporaryDirectory()
         return path.hasSuffix("/") ? path : path + "/"
+    }
+
+    /// Takes the host lock for `owner` and writes the renderer's PID into it, so other processes can tell a live
+    /// renderer from its lock. Returns the descriptor to keep open, or nil when another host holds it.
+    public static func registerRenderer(owner: pid_t, pid: pid_t = getpid()) -> Int32? {
+        let fd = open(self.hostLockPath(owner: owner), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return nil
+        }
+        let line = Array("\(pid)\n".utf8)
+        _ = ftruncate(fd, 0)
+        _ = line.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
+        return fd
+    }
+
+    /// PIDs of live renderers: lock files a host holds (a stale file is free). nil when the directory cannot be
+    /// read, which callers treat as unknown, never as "none".
+    public static func rendererPIDs() -> Set<pid_t>? {
+        let prefix = "peekaboo-cursor-v\(self.protocolVersion)-"
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: self.directory) else { return nil }
+        var pids = Set<pid_t>()
+        for name in names where name.hasPrefix(prefix) && name.hasSuffix(".lock") {
+            let fd = open(self.directory + name, O_RDONLY | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            if flock(fd, LOCK_SH | LOCK_NB) == 0 {
+                flock(fd, LOCK_UN)
+                continue
+            }
+            var buffer = [UInt8](repeating: 0, count: 32)
+            let count = pread(fd, &buffer, buffer.count, 0)
+            guard count > 0,
+                  let text = String(bytes: buffer.prefix(count), encoding: .utf8),
+                  let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0
+            else { continue }
+            pids.insert(pid)
+        }
+        return pids
     }
 
     public static func socketPath(owner: pid_t) -> String {
@@ -149,40 +196,65 @@ public enum PhantomCursorEndpoint {
         "\(self.directory)peekaboo-cursor-v\(self.protocolVersion)-\(owner).lock"
     }
 
-    /// On-screen window IDs of every live renderer window (all owners). Empty when none exist, which is the
-    /// common case, so capture paths only pay for exclusion while a cursor is actually on screen.
-    public static func liveOverlayWindowIDs() -> Set<CGWindowID> {
+    /// Test seam: the on-screen overlay windows.
+    @TaskLocal public static var onScreenOverlaysOverride: Set<CGWindowID>?
+
+    /// Test seam: the owners of on-screen overlay windows.
+    @TaskLocal public static var onScreenOverlayOwnersOverride: Set<pid_t>?
+
+    /// Owners of on-screen overlay windows. nil when the window list cannot be read.
+    public static func onScreenOverlayOwnerPIDs(renderers: Set<pid_t>) -> Set<pid_t>? {
+        if let onScreenOverlayOwnersOverride { return onScreenOverlayOwnersOverride }
         guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
-        else { return [] }
-        return self.overlayWindowIDs(in: windows)
+        else { return nil }
+        return self.overlayOwnerPIDs(in: windows, renderers: renderers)
+    }
+
+    /// On-screen overlay windows of the given renderers (all owners). nil when the window list cannot be read.
+    public static func onScreenOverlayWindowIDs(renderers: Set<pid_t>) -> Set<CGWindowID>? {
+        if let onScreenOverlaysOverride { return onScreenOverlaysOverride }
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+        return self.overlayWindowIDs(in: windows, renderers: renderers)
     }
 
     /// Test seam: the live overlay owners.
     @TaskLocal public static var overlayOwnersOverride: Set<pid_t>?
 
-    /// Processes that own an overlay window, on screen or not: every live renderer (all owners).
-    public static func liveOverlayOwnerPIDs() -> Set<pid_t> {
+    /// Renderer processes, from the registry plus, where the registry cannot see one (another temporary
+    /// directory), the peekaboo binary's overlay windows. nil when this cannot be known.
+    public static func liveOverlayOwnerPIDs() -> Set<pid_t>? {
         if let overlayOwnersOverride { return overlayOwnersOverride }
-        guard let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]
-        else { return [] }
-        return self.overlayOwnerPIDs(in: windows)
+        guard let registered = self.rendererPIDs() else { return nil }
+        let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+        return registered.union(self.overlayOwnerPIDs(in: windows, renderers: registered))
+    }
+
+    /// Renderer processes from the registry alone (cheap: no window list), for leaving them out of app lookups.
+    /// Empty when the registry cannot be read.
+    public static func registeredRendererPIDs() -> Set<pid_t> {
+        self.overlayOwnersOverride ?? self.rendererPIDs() ?? []
     }
 
     /// Process name of the renderer host (the `peekaboo` binary).
     public static let hostProcessName = "peekaboo"
 
-    /// True for a Peekaboo overlay window (phantom cursor or activity pill): its title, or, where titles are hidden
-    /// (a process without Screen Recording reads none), the renderer process as owner above the normal layer.
-    public static func isOverlayWindow(_ window: [String: Any]) -> Bool {
+    /// True for a Peekaboo overlay window (phantom cursor or activity pill): a renderer owns it. Without a
+    /// registered renderer, a window of the peekaboo binary with the overlay title, or with no readable title
+    /// (no Screen Recording) above the normal layer. A window title alone never counts: any app can use it.
+    public static func isOverlayWindow(_ window: [String: Any], renderers: Set<pid_t> = []) -> Bool {
+        if let owner = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, renderers.contains(owner) {
+            return true
+        }
+        guard (window[kCGWindowOwnerName as String] as? String) == self.hostProcessName else { return false }
         if let title = window[kCGWindowName as String] as? String { return title == self.windowTitle }
-        let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-        return layer != 0 && (window[kCGWindowOwnerName as String] as? String) == self.hostProcessName
+        return ((window[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0) != 0
     }
 
     /// Owner PIDs of the Peekaboo overlay windows in a window list.
-    public static func overlayOwnerPIDs(in windows: [[String: Any]]) -> Set<pid_t> {
+    public static func overlayOwnerPIDs(in windows: [[String: Any]], renderers: Set<pid_t> = []) -> Set<pid_t> {
         var pids = Set<pid_t>()
-        for window in windows where self.isOverlayWindow(window) {
+        for window in windows where self.isOverlayWindow(window, renderers: renderers) {
             if let owner = window[kCGWindowOwnerPID as String] as? NSNumber {
                 pids.insert(owner.int32Value)
             }
@@ -191,9 +263,9 @@ public enum PhantomCursorEndpoint {
     }
 
     /// IDs of the windows titled as Peekaboo overlays (phantom cursor and activity pill) in a window list.
-    public static func overlayWindowIDs(in windows: [[String: Any]]) -> Set<CGWindowID> {
+    public static func overlayWindowIDs(in windows: [[String: Any]], renderers: Set<pid_t> = []) -> Set<CGWindowID> {
         var ids = Set<CGWindowID>()
-        for window in windows where self.isOverlayWindow(window) {
+        for window in windows where self.isOverlayWindow(window, renderers: renderers) {
             if let number = window[kCGWindowNumber as String] as? NSNumber {
                 ids.insert(number.uint32Value)
             }
@@ -299,5 +371,45 @@ public enum PhantomCursorSocket {
             }
         }
         return buffer
+    }
+}
+
+/// Keeps a pill from appearing while a capture runs. Captures hold the lock shared from before they read the
+/// overlay owners until their image is taken; a renderer takes it exclusively, briefly, before it orders a hidden
+/// pill in. A pill already on screen is excluded (ScreenCaptureKit) or refused (classic) by the capture itself.
+public enum OverlayCaptureLock {
+    static var path: String {
+        PhantomCursorEndpoint.directory + "peekaboo-overlay-capture.lock"
+    }
+
+    /// Takes the lock shared, waiting at most `timeout` seconds for a pill being ordered in. nil on timeout.
+    public static func beginCapture(timeout: TimeInterval) -> Int32? {
+        let fd = open(self.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
+        while flock(fd, LOCK_SH | LOCK_NB) != 0 {
+            guard Date() < deadline else {
+                close(fd)
+                return nil
+            }
+            usleep(5000)
+        }
+        return fd
+    }
+
+    /// Takes the lock exclusively without waiting; nil while a capture runs.
+    public static func tryBeginShowing() -> Int32? {
+        let fd = open(self.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return nil
+        }
+        return fd
+    }
+
+    public static func end(_ fd: Int32) {
+        flock(fd, LOCK_UN)
+        close(fd)
     }
 }

@@ -197,6 +197,13 @@ struct WatchCaptureFrameProvider {
         let environment = ProcessInfo.processInfo.environment
         let hasExplicitEngine = environment["PEEKABOO_CAPTURE_ENGINE"] != nil ||
             environment["PEEKABOO_USE_MODERN_CAPTURE"] != nil
-        return ScreenCaptureService.captureEnginePreference == .auto && !hasExplicitEngine
+        return ScreenCaptureService.captureEnginePreference == .auto && !hasExplicitEngine &&
+            self.overlaysAllowLegacyAreaCapture
+    }
+
+    /// The forced classic path has no ScreenCaptureKit fallback, so it is not preferred while an overlay (the
+    /// pill during this very tool call) is on screen.
+    static var overlaysAllowLegacyAreaCapture: Bool {
+        ScreenCaptureService.classicCaptureCanExcludeOverlays
     }
 }
