@@ -159,18 +159,27 @@ public enum PhantomCursorEndpoint {
     /// private (0700). Otherwise every process of this user uses `~/Library/Caches/peekaboo-overlays/` instead:
     /// never the per-process TMPDIR, which would split the lock.
     public static var sharedDirectory: String {
-        self.sharedDirectory(primary: "/tmp/peekaboo-\(getuid())", home: NSHomeDirectory())
+        self.sharedDirectory(primary: "/tmp/peekaboo-\(getuid())", home: self.accountHome)
     }
 
-    static func sharedDirectory(primary: String, home: String) -> String {
+    /// A path where every lock, socket and registry read fails: with no verified directory there is no
+    /// coordination, so captures refuse and no renderer registers (no pill).
+    static let unavailableDirectory = "/dev/null/peekaboo-overlays-unavailable/"
+
+    /// The account's home from the user database (NSHomeDirectory can be an app container).
+    static var accountHome: String? {
+        guard let entry = getpwuid(getuid()), let directory = entry.pointee.pw_dir else { return nil }
+        return String(cString: directory)
+    }
+
+    static func sharedDirectory(primary: String, home: String?) -> String {
         if self.privateDirectory(primary) { return primary + "/" }
+        guard let home else { return self.unavailableDirectory }
         let fallback = home + "/Library/Caches/peekaboo-overlays"
         _ = try? FileManager.default.createDirectory(
             atPath: home + "/Library/Caches",
             withIntermediateDirectories: true)
-        _ = self.privateDirectory(fallback)
-        // Used even if it cannot be verified: then locks and sockets fail there, and captures refuse.
-        return fallback + "/"
+        return self.privateDirectory(fallback) ? fallback + "/" : self.unavailableDirectory
     }
 
     /// Makes `path` (0700) if missing; true when it is a real directory of this user with no group/other access.

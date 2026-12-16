@@ -125,6 +125,31 @@ struct OverlayRendererRegistryTests {
         #expect(info.st_mode & 0o777 == 0o700)
     }
 
+    /// With neither directory verified (both open to others), there is no endpoint: no lock can be taken and
+    /// the registry is unknown, so captures refuse and no pill is shown.
+    @Test
+    func `no verified directory means no coordination and captures refuse`() throws {
+        let root = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let open = root + "open"
+        let home = root + "home"
+        let fallback = home + "/Library/Caches/peekaboo-overlays"
+        for path in [open, fallback] {
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            chmod(path, 0o777)
+        }
+
+        let directory = PhantomCursorEndpoint.sharedDirectory(primary: open, home: home)
+
+        #expect(directory != fallback + "/")
+        PhantomCursorEndpoint.$directoryOverride.withValue(directory) {
+            #expect(OverlayCaptureLock.beginCapture(timeout: 0.01) == nil)
+            #expect(OverlayCaptureLock.tryBeginShowing() == nil)
+            #expect(PhantomCursorEndpoint.rendererPIDs() == nil)
+            #expect(PhantomCursorEndpoint.registerRenderer(owner: 7004) == nil)
+        }
+    }
+
     static func temporaryDirectory() throws -> String {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("pkb-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
