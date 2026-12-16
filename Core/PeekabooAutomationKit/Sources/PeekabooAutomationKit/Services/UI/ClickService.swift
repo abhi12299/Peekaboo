@@ -586,7 +586,7 @@ public final class ClickService {
                 afterClickAt: adjusted,
                 clickType: clickType,
                 expectedIdentifier: element.attributes["identifier"],
-                targetElementType: element.type,
+                target: .init(type: element.type, role: element.attributes["role"]),
                 targetProcessIdentifier: destination.processIdentifier)
         } catch {
             throw clickPostDispatchFailure(
@@ -608,6 +608,7 @@ public final class ClickService {
         var found = false
         var clickFrame: CGRect?
         var resolvedElement: DetectedElement?
+        var liveElementRole: String?
         var detectionResult: ElementDetectionResult?
 
         if let snapshotId {
@@ -631,6 +632,7 @@ public final class ClickService {
             if let element, let frame = element.frame {
                 found = true
                 clickFrame = frame
+                liveElementRole = element.role
                 self.logger.debug("Found element via AX search matching query: \(query)")
             }
         }
@@ -652,7 +654,8 @@ public final class ClickService {
                     afterClickAt: adjusted,
                     clickType: clickType,
                     expectedIdentifier: resolvedElement?.attributes["identifier"],
-                    targetElementType: resolvedElement?.type,
+                    target: resolvedElement.map { .init(type: $0.type, role: $0.attributes["role"]) }
+                        ?? .init(type: nil, role: liveElementRole),
                     targetProcessIdentifier: destination.processIdentifier)
             } catch {
                 throw clickPostDispatchFailure(
@@ -710,16 +713,14 @@ public final class ClickService {
         afterClickAt point: CGPoint,
         clickType: ClickType,
         expectedIdentifier: String?,
-        targetElementType: ElementType?,
+        target: TextInputNudgeTarget,
         targetProcessIdentifier: pid_t?) async throws
     {
         guard clickType == .single else { return }
         guard targetProcessIdentifier == nil else { return }
         // The nudges recover SwiftUI text inputs whose frame is offset. A control known not to take text
         // would only receive stray clicks above it. An unknown type may still wrap a text input.
-        if let targetElementType, Self.controlTypesThatNeverTakeText.contains(targetElementType) {
-            return
-        }
+        guard target.mayBeTextInput else { return }
 
         let normalizedExpectedIdentifier = expectedIdentifier?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -750,10 +751,6 @@ public final class ClickService {
             }
         }
     }
-
-    private static let controlTypesThatNeverTakeText: Set<ElementType> = [
-        .button, .link, .checkbox, .radioButton, .slider, .menu, .menuItem,
-    ]
 
     private func isFocusedTextInput(expectedIdentifier: String?) -> Bool {
         guard let frontApp = NSWorkspace.shared.frontmostApplication else { return false }
@@ -1650,5 +1647,34 @@ extension ClickService {
             self.logger.error("Click failed: \(error.localizedDescription)")
             throw error
         }
+    }
+}
+
+/// What a foreground click hit, as far as the post-click text-input nudge needs to know.
+struct TextInputNudgeTarget {
+    private static let typesThatNeverTakeText: Set<ElementType> = [
+        .button, .link, .checkbox, .radioButton, .slider, .menu, .menuItem,
+    ]
+    private static let rolesThatNeverTakeText: Set<String> = [
+        "AXButton", "AXPopUpButton", "AXMenuButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXSlider",
+        "AXMenu", "AXMenuBar", "AXMenuBarItem", "AXMenuItem", "AXDisclosureTriangle",
+    ]
+
+    let type: ElementType?
+    let role: String?
+
+    /// False only for a control whose type or accessibility role is known never to take text.
+    var mayBeTextInput: Bool {
+        // A wrapper promoted to a text field keeps its wrapper role; its type wins.
+        if self.type == .textField {
+            return true
+        }
+        if let role, Self.rolesThatNeverTakeText.contains(role) {
+            return false
+        }
+        if let type, Self.typesThatNeverTakeText.contains(type) {
+            return false
+        }
+        return true
     }
 }

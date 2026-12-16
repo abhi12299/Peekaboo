@@ -145,37 +145,71 @@ struct ClickServiceTargetResolutionTests {
 
     @Test
     @MainActor
-    func `foreground click on a text field still nudges until the field takes focus`() async throws {
-        let synthetic = try await self.foregroundClick(on: .textField, target: .elementId("B1"))
+    func `foreground query click on a non-text control sends one click and no focus nudges`() async throws {
+        let synthetic = try await self.foregroundClick(on: .button, target: .query("Nudge Target"))
 
         #expect(synthetic.events == [
             .click(point: CGPoint(x: 70, y: 50), button: .left, count: 1),
-            .click(point: CGPoint(x: 70, y: 21), button: .left, count: 1),
-            .click(point: CGPoint(x: 70, y: 26), button: .left, count: 1),
-            .click(point: CGPoint(x: 70, y: 16), button: .left, count: 1),
-            .click(point: CGPoint(x: 70, y: 30), button: .left, count: 1),
         ])
     }
+
+    @Test
+    @MainActor
+    func `foreground click on a generic element with a non-text role sends no focus nudges`() async throws {
+        let synthetic = try await self.foregroundClick(
+            on: .other,
+            role: "AXPopUpButton",
+            target: .elementId("B1"))
+
+        #expect(synthetic.events == [
+            .click(point: CGPoint(x: 70, y: 50), button: .left, count: 1),
+        ])
+    }
+
+    @Test(arguments: [ElementType.textField, .group])
+    @MainActor
+    func `foreground click on a text field or generic wrapper still nudges until a field takes focus`(
+        type: ElementType) async throws
+    {
+        let synthetic = try await self.foregroundClick(on: type, target: .elementId("B1"))
+
+        #expect(synthetic.events == Self.clickWithAllTextInputNudges)
+    }
+
+    private static let clickWithAllTextInputNudges: [ClickRecordingSyntheticInputDriver.Event] = [
+        .click(point: CGPoint(x: 70, y: 50), button: .left, count: 1),
+        .click(point: CGPoint(x: 70, y: 21), button: .left, count: 1),
+        .click(point: CGPoint(x: 70, y: 26), button: .left, count: 1),
+        .click(point: CGPoint(x: 70, y: 16), button: .left, count: 1),
+        .click(point: CGPoint(x: 70, y: 30), button: .left, count: 1),
+    ]
 
     /// Clicks one element in the foreground through a recording driver. The element's identifier is never
     /// focused, so any text-input nudge runs to the end and every click is recorded, none posted.
     @MainActor
     private func foregroundClick(
         on type: ElementType,
+        role: String? = nil,
         target: ClickTarget) async throws -> ClickRecordingSyntheticInputDriver
     {
+        var attributes = ["identifier": "peekaboo-nudge-target-never-focused"]
+        attributes["role"] = role
         let element = DetectedElement(
             id: "B1",
             type: type,
             label: "Nudge Target",
             bounds: CGRect(x: 20, y: 30, width: 100, height: 40),
-            attributes: ["identifier": "peekaboo-nudge-target-never-focused"])
+            attributes: attributes)
+        let elements = switch type {
+        case .textField: DetectedElements(textFields: [element])
+        case .group: DetectedElements(groups: [element])
+        case .other: DetectedElements(other: [element])
+        default: DetectedElements(buttons: [element])
+        }
         let detection = ElementDetectionResult(
             snapshotId: Self.snapshotID,
             screenshotPath: "/tmp/shot.png",
-            elements: type == .textField
-                ? DetectedElements(textFields: [element])
-                : DetectedElements(buttons: [element]),
+            elements: elements,
             metadata: DetectionMetadata(detectionTime: 0, elementCount: 1, method: "test"))
         let synthetic = ClickRecordingSyntheticInputDriver()
         let service = try await ClickService(
