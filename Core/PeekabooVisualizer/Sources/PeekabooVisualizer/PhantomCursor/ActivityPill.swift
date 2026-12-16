@@ -5,7 +5,9 @@ import QuartzCore
 /// Where the pill is drawn. The real surface is a click-through overlay panel; tests use a fake.
 @MainActor
 protocol ActivityPillSurface: AnyObject {
-    func show(text: String)
+    /// Shows or updates the pill; false when it could not be drawn (no screen), so it does not count as shown.
+    @discardableResult
+    func show(text: String) -> Bool
     /// Animated: the pill leaves with its exit animation. Not animated: the window leaves the screen now.
     func hide(animated: Bool)
     /// The last action ended: the pill looks pleased until it hides or new work begins.
@@ -109,18 +111,21 @@ final class ActivityPillController {
         guard self.suppression == nil else { return }
         if self.isRunning { self.lastText = self.text }
         guard !self.isShown else {
-            self.surface.show(text: self.lastText)
-            if self.lingering { self.surface.showDone() }
+            // A pill that could no longer be drawn (its screen went away) is not shown: the next show takes the lock.
+            self.isShown = self.surface.show(text: self.lastText)
+            if self.isShown, self.lingering { self.surface.showDone() }
             return
         }
         self.showRetryWork?.cancel()
         self.showRetryWork = nil
-        let shown = self.gate { [self] in
-            self.surface.show(text: self.lastText)
+        var drawn = false
+        let gateOpen = self.gate { [self] in
+            drawn = self.surface.show(text: self.lastText)
         }
-        if shown {
-            self.isShown = true
-            if self.lingering { self.surface.showDone() }
+        if gateOpen {
+            // Not drawn (no screen): stays not shown; the next begin or refresh tries again through the lock.
+            self.isShown = drawn
+            if drawn, self.lingering { self.surface.showDone() }
         } else {
             self.showRetryWork = self.schedule(Self.showRetry) { [weak self] in
                 guard let self, self.shouldShow else { return }
@@ -361,8 +366,9 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         return effect
     }
 
-    func show(text: String) {
-        guard let screen = NSScreen.screens.first else { return }
+    @discardableResult
+    func show(text: String) -> Bool {
+        guard let screen = NSScreen.screens.first else { return false }
         let textWidth = ceil((text as NSString).size(withAttributes: [.font: self.font]).width)
         let width = Metrics.padding * 2 + Metrics.eyes.width + Metrics.eyeGap + textWidth
         if let shown = self.shownWidth {
@@ -370,6 +376,7 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         } else {
             self.appear(text: text, textWidth: textWidth, width: width, screen: screen)
         }
+        return true
     }
 
     func hide(animated: Bool) {

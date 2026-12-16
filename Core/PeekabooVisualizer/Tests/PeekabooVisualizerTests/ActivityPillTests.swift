@@ -325,6 +325,28 @@ extension ActivityPillTests {
         #expect(surface.events.last == "show Peekaboo is active")
     }
 
+    /// A surface that could not draw (no screen attached) does not count as shown: the next show goes through the
+    /// capture lock again, so a pill can never appear during a capture without it.
+    @Test
+    func `a pill that could not be drawn is not treated as shown`() {
+        let surface = FakePillSurface()
+        surface.canDraw = false
+        let clock = ManualPillClock()
+        var gated = 0
+        let pill = ActivityPillController(surface: surface, schedule: clock.schedule) { show in
+            gated += 1
+            show()
+            return true
+        }
+
+        pill.begin(id: "a", label: nil)
+        surface.canDraw = true
+        pill.begin(id: "b", label: "Notes")
+
+        #expect(gated == 2)
+        #expect(surface.events.last == "show Peekaboo is active · Notes")
+    }
+
     /// A suppress request hides the pill (also one made during the suppression) until the release request.
     @Test
     func `suppress and release requests hide and restore the pill`() {
@@ -384,7 +406,12 @@ struct PointerCase: Sendable, CustomTestStringConvertible {
 @MainActor
 final class FakePillSurface: ActivityPillSurface {
     var events: [String] = []
-    func show(text: String) { self.events.append("show \(text)") }
+    var canDraw = true
+    func show(text: String) -> Bool {
+        self.events.append("show \(text)")
+        return self.canDraw
+    }
+
     func hide(animated: Bool) { self.events.append(animated ? "hide" : "hide now") }
     func showDone() { self.events.append("done") }
 }
