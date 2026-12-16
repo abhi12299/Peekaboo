@@ -271,6 +271,42 @@ extension MCPClickExpectationTests {
         #expect(fixture.automation.clickCalls.isEmpty)
     }
 
+    /// A window that moves over the target while a transparent panel is captured (the alpha check) also counts:
+    /// the window list is read again after that capture.
+    @Test
+    func `expect unchanged refuses when a window covers the target during the panel capture`() async throws {
+        let fixture = try await self.unchangedFixture(
+            snapshotImage: RegionTestImages.png(width: 1000, height: 500),
+            imageSize: CGSize(width: 1000, height: 500),
+            viewport: nil,
+            now: RegionTestImages.png(width: 1000, height: 500))
+        defer { try? FileManager.default.removeItem(at: fixture.path) }
+        fixture.capture.enqueue(RegionTestImages.transparentPNG(width: 450, height: 450))
+        let panel = DragWindowChrome.LiveWindow(
+            windowID: 98, frame: CGRect(x: 400, y: 100, width: 450, height: 450), layer: 3)
+        let box = DragWindowChrome.LiveWindowBox([panel] + Self.targetWindowOnTop)
+        let captures = LookupCounter()
+        fixture.capture.onWindowCapture = {
+            // The first capture is "now" of the target; the second is the panel.
+            if captures.next() == 1 {
+                box.set([panel, DragWindowChrome.LiveWindow(
+                    windowID: 99, frame: CGRect(x: 500, y: 200, width: 300, height: 300))] + Self.targetWindowOnTop)
+            }
+        }
+
+        let response = try await DragWindowChrome.$liveWindowsBox.withValue(box) {
+            try await ClickTool(context: fixture.context).execute(arguments: ToolArguments(raw: [
+                "coords": "600,300",
+                "foreground": true,
+                "snapshot": fixture.snapshotID,
+                "expect_unchanged": true,
+            ]))
+        }
+
+        #expect(response.isError)
+        #expect(fixture.automation.clickCalls.isEmpty)
+    }
+
     /// A snapshot as `see` stores it: `imageSize` pixels of `logical` (the window, or an ROI of it).
     func unchangedFixture(
         snapshotImage: Data,

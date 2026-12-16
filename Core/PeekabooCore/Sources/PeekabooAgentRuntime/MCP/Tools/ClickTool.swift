@@ -402,10 +402,22 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
                 "the window to the front or observe again.",
             refusalReason: .targetUnavailable)
         let screens = DragWindowChrome.screenFrames()
-        for window in DragWindowChrome.visibleWindows() where window.frame.contains(point) {
-            if window.windowID == windowID { return }
+        let atPoint = { DragWindowChrome.visibleWindows().filter { $0.frame.contains(point) } }
+        let stack = atPoint()
+        var captured = false
+        for window in stack {
+            if window.windowID == windowID {
+                // A panel capture takes time: the windows at the point must not have changed meanwhile.
+                if captured, Array(atPoint().prefix(while: { $0.windowID != windowID })) !=
+                    Array(stack.prefix(while: { $0.windowID != windowID }))
+                {
+                    throw covered
+                }
+                return
+            }
             if window.layer == 0 { throw covered }
             if screens.contains(window.frame) { continue }
+            captured = true
             guard let id = CGWindowID(exactly: window.windowID),
                   let image = try? await probe.windowImage(id, scale: .logical1x),
                   let alpha = MCPScreenRegionProbe.largestAlpha(
