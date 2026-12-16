@@ -563,6 +563,22 @@ public struct FocusOptions: FocusOptionsProtocol {
 
 // MARK: - Focus Management Service
 
+/// Decides whether focus waits for macOS to finish a Space transition. When no Space change was sent there is
+/// no transition to wait for; an outcome that is missing or unknown keeps the wait.
+enum FocusSpaceTransitionSettle {
+    static let duration: Duration = .milliseconds(500)
+
+    static func isNeeded(after outcome: DesktopActionOutcome?) -> Bool {
+        guard let outcome else { return true }
+        return outcome.dispatchState.mutationDispatched
+    }
+
+    /// The unpinned switch sends nothing when the window's first Space is already the active one.
+    static func isNeeded(windowSpaceWasActive: Bool?) -> Bool {
+        windowSpaceWasActive != true
+    }
+}
+
 @MainActor
 public final class FocusManagementService {
     private let windowIdentityService = WindowIdentityService()
@@ -1049,6 +1065,7 @@ public final class FocusManagementService {
         dispatchGuard: FocusDispatchGuard?,
         onDispatch: ((FocusDispatchRecord) -> Void)?) async throws
     {
+        var settleNeeded = true
         switch FocusSpaceActionPlan.make(
             bringToCurrentSpace: bringToCurrentSpace,
             expectedIdentity: expectedIdentity)
@@ -1058,6 +1075,7 @@ public final class FocusManagementService {
             let result = try self.spaceService.moveWindowToCurrentSpaceResult(
                 windowID: windowID,
                 expectedIdentity: identity)
+            settleNeeded = FocusSpaceTransitionSettle.isNeeded(after: result.outcome)
             try FocusDispatchAccounting.reportPinnedSpaceOutcome(
                 result,
                 expectedIdentity: identity,
@@ -1077,6 +1095,7 @@ public final class FocusManagementService {
             let result = try await self.spaceService.switchToWindowSpaceResult(
                 windowID: windowID,
                 expectedIdentity: identity)
+            settleNeeded = FocusSpaceTransitionSettle.isNeeded(after: result.outcome)
             try FocusDispatchAccounting.reportPinnedSpaceOutcome(
                 result,
                 expectedIdentity: identity,
@@ -1086,6 +1105,7 @@ public final class FocusManagementService {
 
         case .switchToWindowSpace(.none):
             let isActive = self.spaceService.getSpacesForWindow(windowID: windowID).first?.isActive
+            settleNeeded = FocusSpaceTransitionSettle.isNeeded(windowSpaceWasActive: isActive)
             if FocusDispatchAccounting.shouldAccountSpaceSwitch(isActive: isActive) {
                 try dispatchGuard?.validate(.spaceTransition)
                 try await FocusDispatchAccounting.submittingAsync(
@@ -1099,7 +1119,9 @@ public final class FocusManagementService {
         }
 
         // Give macOS time to complete the Space transition
-        try await Task.sleep(for: .milliseconds(500))
+        if settleNeeded {
+            try await Task.sleep(for: FocusSpaceTransitionSettle.duration)
+        }
     }
 
     private func requireExpectedFocusIdentity(
