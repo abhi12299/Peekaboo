@@ -53,12 +53,32 @@ public struct ClipboardReadResult: Sendable {
     }
 }
 
+/// What a slot save captured, read back from the slot after the write.
+public struct ClipboardSlotSaveReport: Sendable, Equatable {
+    public let slot: String
+    public let itemCount: Int
+    /// Distinct types saved, in first-seen order.
+    public let types: [String]
+    public let byteCount: Int
+    /// Types the clipboard declared but returned no data for. They were not saved.
+    public let unreadableTypes: [String]
+
+    public init(slot: String, itemCount: Int, types: [String], byteCount: Int, unreadableTypes: [String]) {
+        self.slot = slot
+        self.itemCount = itemCount
+        self.types = types
+        self.byteCount = byteCount
+        self.unreadableTypes = unreadableTypes
+    }
+}
+
 /// Possible errors thrown by the clipboard service.
 public enum ClipboardServiceError: LocalizedError, Sendable {
     case empty
     case sizeExceeded(current: Int, limit: Int)
     case slotNotFound(String)
     case writeFailed(String)
+    case unreadableTypes([String])
 
     public var errorDescription: String? {
         switch self {
@@ -70,6 +90,8 @@ public enum ClipboardServiceError: LocalizedError, Sendable {
             "Clipboard slot '\(slot)' not found."
         case let .writeFailed(reason):
             "Failed to write to clipboard: \(reason)"
+        case let .unreadableTypes(types):
+            "Clipboard types could not be read: \(types.joined(separator: ", ")). Nothing was saved."
         }
     }
 }
@@ -90,6 +112,13 @@ public protocol ClipboardServiceActionResultProviding: ClipboardServiceProtocol 
     func setActionResult(_ request: ClipboardWriteRequest) throws -> DesktopActionResult<ClipboardReadResult>
     func clearActionResult() throws -> DesktopActionResult<Void>
     func restoreActionResult(slot: String) throws -> DesktopActionResult<ClipboardReadResult>
+}
+
+/// Additive capability: slot saves that report what they captured, and restores that can keep the slot.
+@MainActor
+public protocol ClipboardSlotReporting: ClipboardServiceProtocol {
+    func saveReport(slot: String, allowPrompt: Bool) throws -> ClipboardSlotSaveReport
+    func restoreActionResult(slot: String, clearAfter: Bool) throws -> DesktopActionResult<ClipboardReadResult>
 }
 
 /// Shared clipboard mutation policy used by services and result consumers.
@@ -217,7 +246,7 @@ private enum ClipboardMutationResultOwner {
             throw failure
         } catch let error as ClipboardServiceError {
             switch error {
-            case .empty, .sizeExceeded, .slotNotFound:
+            case .empty, .sizeExceeded, .slotNotFound, .unreadableTypes:
                 throw self.preDispatchFailure(error, operation: operation)
             case .writeFailed:
                 throw ClipboardMutationResultSemantics.postWriteFailure(error, operation: operation)
@@ -239,7 +268,8 @@ private enum ClipboardMutationResultOwner {
 /// Default implementation backed by NSPasteboard.
 @MainActor
 public final class ClipboardService: ClipboardServiceActionResultProviding, ClipboardTemporaryWriteProviding,
-ClipboardReadAccessProviding {
+                                     ClipboardReadAccessProviding, ClipboardSlotReporting
+{
     private let pasteboard: NSPasteboard
     private let sizeLimit: Int
     private let readAccessStatusReader: @MainActor (NSPasteboard) -> ClipboardReadAccessStatus
@@ -411,7 +441,7 @@ ClipboardReadAccessProviding {
 
         let targetType: NSPasteboard.PasteboardType = if let uti,
                                                          let preferred = types
-                                                             .first(where: { $0.rawValue == uti.identifier })
+                                                            .first(where: { $0.rawValue == uti.identifier })
         {
             preferred
         } else if let stringType = types.first(where: { $0 == .string || $0 == .init("public.utf8-plain-text") }) {
@@ -554,6 +584,14 @@ ClipboardReadAccessProviding {
     }
 
     public func save(slot: String, allowPrompt: Bool) throws {
+        _ = try self.saveReport(slot: slot, allowPrompt: allowPrompt)
+    }
+
+    /// Saves the clipboard to a named slot, reads the slot back, and reports what it holds.
+    ///
+    /// Throws, and leaves the slot as it was, when the clipboard is empty or when it declares types but none
+    /// of them can be read. Types that could not be read next to readable ones are listed in the report.
+    public func saveReport(slot: String, allowPrompt: Bool = false) throws -> ClipboardSlotSaveReport {
         let trimmedSlot = slot.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSlot.isEmpty else {
             throw ClipboardServiceError.writeFailed("Slot name must not be empty.")
@@ -562,31 +600,77 @@ ClipboardReadAccessProviding {
         if !allowPrompt {
             try Self.requireSilentReadAccess(self.readAccessStatus())
         }
-        let items = self.snapshotItems(from: self.pasteboard)
+        let capture = self.capture(from: self.pasteboard)
+        let items = capture.items
+        if items.isEmpty, !capture.unreadableTypes.isEmpty {
+            // The clipboard holds data that cannot be read (for example promised by a remote-desktop client).
+            // Saving nothing would lose it silently, so leave the slot as it was.
+            throw ClipboardServiceError.unreadableTypes(capture.unreadableTypes)
+        }
+        guard !items.isEmpty else {
+            // Nothing to save; keep whatever the slot already holds.
+            throw ClipboardServiceError.empty
+        }
         let objects = try Self.pasteboardItems(from: items)
         let slotPasteboard = NSPasteboard(name: self.slotPasteboardName(for: trimmedSlot))
         slotPasteboard.clearContents()
-        if !objects.isEmpty, !slotPasteboard.writeObjects(objects) {
+        guard slotPasteboard.writeObjects(objects) else {
             throw ClipboardServiceError.writeFailed("Unable to save clipboard items to slot \(trimmedSlot)")
+        }
+        let saved = self.capture(from: slotPasteboard).items
+        guard Self.sameItems(saved, items) else {
+            throw ClipboardServiceError.writeFailed("Slot \(trimmedSlot) did not read back what was saved")
+        }
+        var types: [String] = []
+        for representation in saved.flatMap(\.self) where !types.contains(representation.utiIdentifier) {
+            types.append(representation.utiIdentifier)
+        }
+        return ClipboardSlotSaveReport(
+            slot: trimmedSlot,
+            itemCount: saved.count,
+            types: types,
+            byteCount: saved.flatMap(\.self).reduce(0) { $0 + $1.data.count },
+            unreadableTypes: capture.unreadableTypes)
+    }
+
+    private static func sameItems(_ lhs: [[ClipboardRepresentation]], _ rhs: [[ClipboardRepresentation]]) -> Bool {
+        lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { left, right in
+            left.count == right.count && right.allSatisfy { expected in
+                left.contains { $0.utiIdentifier == expected.utiIdentifier && $0.data == expected.data }
+            }
         }
     }
 
+    /// Restores a saved slot. The slot is kept, so it can be restored again, unless `clearAfter` is true.
     public func restore(slot: String) throws -> ClipboardReadResult {
+        try self.restore(slot: slot, clearAfter: false)
+    }
+
+    public func restore(slot: String, clearAfter: Bool) throws -> ClipboardReadResult {
         var didDispatch = false
         var restoredItems: [[ClipboardRepresentation]] = []
         return try self.restore(
             slot: slot,
+            clearAfter: clearAfter,
             didDispatch: &didDispatch,
             restoredItems: &restoredItems)
     }
 
     public func restoreActionResult(slot: String) throws -> DesktopActionResult<ClipboardReadResult> {
+        try self.restoreActionResult(slot: slot, clearAfter: false)
+    }
+
+    public func restoreActionResult(
+        slot: String,
+        clearAfter: Bool) throws -> DesktopActionResult<ClipboardReadResult>
+    {
         var restoredItems: [[ClipboardRepresentation]] = []
         return try ClipboardMutationResultOwner.perform(
             operation: "Clipboard restore",
             mutation: { didDispatch in
                 try self.restore(
                     slot: slot,
+                    clearAfter: clearAfter,
                     didDispatch: &didDispatch,
                     restoredItems: &restoredItems)
             },
@@ -595,6 +679,7 @@ ClipboardReadAccessProviding {
 
     private func restore(
         slot: String,
+        clearAfter: Bool,
         didDispatch: inout Bool,
         restoredItems: inout [[ClipboardRepresentation]]) throws -> ClipboardReadResult
     {
@@ -618,7 +703,9 @@ ClipboardReadAccessProviding {
         guard self.pasteboard.writeObjects(objects) else {
             throw ClipboardServiceError.writeFailed("Unable to restore saved clipboard items")
         }
-        slotPasteboard.clearContents()
+        if clearAfter {
+            slotPasteboard.clearContents()
+        }
         return Self.writeResult(for: ClipboardWriteRequest(representations: items[0]))
     }
 
@@ -635,22 +722,42 @@ ClipboardReadAccessProviding {
             data: Data(text.utf8))]
     }
 
-    private func snapshotItems(from pasteboard: NSPasteboard) -> [[ClipboardRepresentation]] {
+    struct ClipboardCapture {
+        var items: [[ClipboardRepresentation]]
+        /// Types the board declared but returned no data for, in first-seen order.
+        var unreadableTypes: [String]
+    }
+
+    func capture(from pasteboard: NSPasteboard) -> ClipboardCapture {
+        var unreadable: [String] = []
+        func note(_ type: NSPasteboard.PasteboardType) {
+            if !unreadable.contains(type.rawValue) { unreadable.append(type.rawValue) }
+        }
         let items = (pasteboard.pasteboardItems ?? []).compactMap { item -> [ClipboardRepresentation]? in
             let representations = item.types.compactMap { type -> ClipboardRepresentation? in
-                guard let data = item.data(forType: type) else { return nil }
+                guard let data = item.data(forType: type) else {
+                    note(type)
+                    return nil
+                }
                 return ClipboardRepresentation(utiIdentifier: type.rawValue, data: data)
             }
             return representations.isEmpty ? nil : representations
         }
         if !items.isEmpty {
-            return items
+            return ClipboardCapture(items: items, unreadableTypes: unreadable)
         }
         let representations = (pasteboard.types ?? []).compactMap { type -> ClipboardRepresentation? in
-            guard let data = pasteboard.data(forType: type) else { return nil }
+            guard let data = pasteboard.data(forType: type) else {
+                note(type)
+                return nil
+            }
             return ClipboardRepresentation(utiIdentifier: type.rawValue, data: data)
         }
-        return representations.isEmpty ? [] : [representations]
+        return ClipboardCapture(items: representations.isEmpty ? [] : [representations], unreadableTypes: unreadable)
+    }
+
+    private func snapshotItems(from pasteboard: NSPasteboard) -> [[ClipboardRepresentation]] {
+        self.capture(from: pasteboard).items
     }
 
     private static func pasteboardItems(from items: [[ClipboardRepresentation]]) throws -> [NSPasteboardItem] {

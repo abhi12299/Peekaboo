@@ -41,6 +41,8 @@ public struct ClipboardTool: MCPTool {
         - set: write text, file, image, or base64+UTI data to the clipboard (optionally also set plain text).
         - clear: empty the clipboard.
         - save/restore: snapshot and restore clipboard contents to/from a named slot (default slot \"0\").
+          save reports the items, types and bytes it saved, and fails (leaving the slot unchanged) when the
+          clipboard is empty or cannot be read. restore keeps the slot unless clear_after is true.
         """
     }
 
@@ -61,6 +63,9 @@ public struct ClipboardTool: MCPTool {
                     "The '-' stdout sentinel is not supported because MCP stdout carries JSON-RPC; " +
                     "omit outputPath to receive UTF-8 text in the tool response."),
             "slot": SchemaBuilder.string(description: "Save/restore slot name (default: \"0\")"),
+            "clear_after": SchemaBuilder.boolean(
+                description: "restore only: empty the slot after a successful restore. By default the slot is " +
+                    "kept, so it can be restored again."),
         ]
         if foregroundCapable {
             properties["text"] = SchemaBuilder.string(description: "Plain text to set on the clipboard")
@@ -212,14 +217,41 @@ public struct ClipboardTool: MCPTool {
     @MainActor
     private func handleSave(arguments: ToolArguments) throws -> ToolResponse {
         let slot = arguments.getString("slot") ?? "0"
-        try self.context.clipboard.save(slot: slot)
-        return ToolResponse.text("Saved clipboard to slot \"\(slot)\".", meta: .object(["slot": .string(slot)]))
+        guard let reporting = self.context.clipboard as? any ClipboardSlotReporting else {
+            try self.context.clipboard.save(slot: slot)
+            return ToolResponse.text("Saved clipboard to slot \"\(slot)\".", meta: .object(["slot": .string(slot)]))
+        }
+        let report: ClipboardSlotSaveReport
+        do {
+            report = try reporting.saveReport(slot: slot, allowPrompt: false)
+        } catch ClipboardServiceError.empty {
+            return ToolResponse.error(
+                "Clipboard is empty: nothing was saved. Slot \"\(slot)\" was left unchanged.")
+        }
+        var message = "Saved \(report.itemCount) clipboard item(s) to slot \"\(report.slot)\" " +
+            "(\(report.types.joined(separator: ", ")); \(report.byteCount) bytes)."
+        if !report.unreadableTypes.isEmpty {
+            message += " Not saved, because they could not be read: " +
+                "\(report.unreadableTypes.joined(separator: ", "))."
+        }
+        return ToolResponse.text(message, meta: .object([
+            "slot": .string(report.slot),
+            "item_count": .int(report.itemCount),
+            "types": .array(report.types.map(Value.string)),
+            "byte_count": .int(report.byteCount),
+            "unreadable_types": .array(report.unreadableTypes.map(Value.string)),
+        ]))
     }
 
     @MainActor
     private func handleRestore(arguments: ToolArguments) throws -> ToolResponse {
         let slot = arguments.getString("slot") ?? "0"
-        let actionResult = try self.context.clipboard.restoreResult(slot: slot)
+        let clearAfter = arguments.getBool("clear_after") ?? false
+        let actionResult = if let reporting = self.context.clipboard as? any ClipboardSlotReporting {
+            try reporting.restoreActionResult(slot: slot, clearAfter: clearAfter)
+        } else {
+            try self.context.clipboard.restoreResult(slot: slot)
+        }
         let outcome = try ClipboardMutationResultSemantics.requireSuccessfulOutcome(
             actionResult.outcome,
             operation: "Clipboard restore")

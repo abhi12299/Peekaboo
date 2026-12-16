@@ -19,29 +19,25 @@ final class ClipboardSlotFidelityTests: XCTestCase {
             _ = try original.restore(slot: "proof")
 
             XCTAssertEqual(board.string(forType: .string), "newer")
-            XCTAssertTrue(slot.types?.isEmpty != false)
+            XCTAssertEqual(slot.string(forType: .string), "newer")
         }
     }
 
-    func testConsumedSlotCannotBeRestoredFromAnOlderInstanceCache() throws {
-        try self.withOwnedBoards { board, _ in
+    func testRestoreReadsTheSharedSlotNotAnInstanceCache() throws {
+        try self.withOwnedBoards { board, slot in
             let original = ClipboardService(pasteboard: board)
             let other = ClipboardService(pasteboard: board)
             _ = try original.set(ClipboardPayloadBuilder.textRequest(text: "saved"))
             try original.save(slot: "proof")
             _ = try other.restore(slot: "proof")
             _ = try other.set(ClipboardPayloadBuilder.textRequest(text: "current"))
-            let generation = board.changeCount
 
-            XCTAssertThrowsError(try original.restoreActionResult(slot: "proof")) { error in
-                guard let failure = error as? DesktopActionFailure else {
-                    return XCTFail("Expected a canonical pre-dispatch refusal, got \(error)")
-                }
-                XCTAssertEqual(failure.outcome.state, .refused)
-                XCTAssertFalse(failure.outcome.dispatchState.mutationDispatched)
-            }
-            XCTAssertEqual(board.changeCount, generation)
-            XCTAssertEqual(board.string(forType: .string), "current")
+            // Restore keeps the slot, so another instance can restore the same saved contents again.
+            let restored = try original.restoreActionResult(slot: "proof")
+
+            XCTAssertEqual(restored.outcome?.state, .confirmedChange)
+            XCTAssertEqual(board.string(forType: .string), "saved")
+            XCTAssertEqual(slot.string(forType: .string), "saved")
         }
     }
 
@@ -69,11 +65,11 @@ final class ClipboardSlotFidelityTests: XCTestCase {
                 XCTAssertEqual(item.string(forType: .string), value)
                 XCTAssertEqual(item.data(forType: binary), Data(value.utf8))
             }
-            XCTAssertTrue(slot.types?.isEmpty != false)
+            XCTAssertEqual(slot.pasteboardItems?.count, 2)
         }
     }
 
-    func testSingleItemRestoreKeepsTheExistingReturnValueAndConsumption() throws {
+    func testSingleItemRestoreKeepsTheExistingReturnValueAndTheSlot() throws {
         try self.withOwnedBoards { board, slot in
             let writer = ClipboardService(pasteboard: board)
             _ = try writer.set(ClipboardPayloadBuilder.textRequest(text: "saved"))
@@ -85,7 +81,7 @@ final class ClipboardSlotFidelityTests: XCTestCase {
             XCTAssertEqual(restored.data, Data("saved".utf8))
             XCTAssertEqual(restored.textPreview, "saved")
             XCTAssertEqual(board.string(forType: .string), "saved")
-            XCTAssertTrue(slot.types?.isEmpty != false)
+            XCTAssertEqual(slot.string(forType: .string), "saved")
         }
     }
 
@@ -142,7 +138,7 @@ final class ClipboardSlotFidelityTests: XCTestCase {
             let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
                 .replacingOccurrences(of: "\r", with: "\n")
             XCTAssertEqual(try reader.get(prefer: nil)?.data, Data(normalized.utf8))
-            XCTAssertTrue(slot.types?.isEmpty != false)
+            XCTAssertEqual(slot.data(forType: plain), payload)
         }
     }
 

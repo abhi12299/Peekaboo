@@ -15,6 +15,8 @@ Peekaboo ships one `clipboard` domain in the CLI and MCP server for text, images
 - Files and images: infer the UTI from the file extension and write the file bytes to the pasteboard.
 - Raw data: accept base64 plus an explicit UTI.
 - Slots: `save` and `restore` snapshot all available pasteboard representations. The default slot is `0`; named slots use dedicated macOS pasteboards so separate CLI invocations can restore them.
+- `save` reads the slot back and reports the item count, types and bytes it saved. It fails, and leaves the slot as it was, when the clipboard is empty or declares types that cannot be read (for example data promised by a remote-desktop client). Readable types saved next to unreadable ones are reported, with the unreadable types listed.
+- `restore` keeps the slot, so it can be restored again. The MCP `clipboard` tool's `clear_after: true` empties the slot after a successful restore.
 - Size guard: block writes over 10 MB unless `--allow-large` is set. The limit includes all representations and companion text.
 - Verification: CLI `set` supports `--verify`, which reads each supported representation back and compares it with the requested payload.
 
