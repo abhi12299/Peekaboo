@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import PeekabooAutomation
+import PeekabooAutomationKit
 import PeekabooFoundation
 import TachikomaMCP
 
@@ -17,6 +18,9 @@ struct DragRequest {
     let profile: MovementProfileOption
     let holdMilliseconds: Int?
     let settleMilliseconds: Int?
+    let coordinateSpace: CaptureCoordinateSpace
+    let coordinateReference: String?
+    let allowWindowResize: Bool
 
     init(arguments: ToolArguments) throws {
         let foreground = arguments.getBool("foreground") == true
@@ -97,6 +101,14 @@ struct DragRequest {
         self.profile = profile
         self.holdMilliseconds = holdMilliseconds
         self.settleMilliseconds = settleMilliseconds
+        let rawSpace = arguments.getString("coordinate_space") ?? CaptureCoordinateSpace.globalDisplayPoints.rawValue
+        guard let coordinateSpace = CaptureCoordinateSpace(rawValue: rawSpace) else {
+            throw DragToolError(
+                "Invalid coordinate_space '\(rawSpace)'. Use global_display_points, image_pixels, or normalized.")
+        }
+        self.coordinateSpace = coordinateSpace
+        self.coordinateReference = arguments.getString("coordinate_reference") ?? self.snapshotId
+        self.allowWindowResize = arguments.getBool("allow_window_resize") == true
     }
 }
 

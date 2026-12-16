@@ -34,6 +34,19 @@ public struct DragTool: MCPTool, MCPWindowObservingTool {
                     description: "Optional. End element ID or query"),
                 "to_coords": SchemaBuilder.string(
                     description: "Optional. End coordinates in format 'x,y' (e.g., '300,400')"),
+                "coordinate_space": SchemaBuilder.string(
+                    description: "Optional. Basis for from_coords/to_coords. image_pixels and normalized map " +
+                        "through coordinate_reference (or snapshot) exactly as click does; default " +
+                        "global_display_points.",
+                    enum: CaptureCoordinateSpace.allCases.map(\.rawValue)),
+                "coordinate_reference": SchemaBuilder.string(
+                    description: "Optional. reference_id of the see capture that image_pixels/normalized " +
+                        "coordinates come from. Defaults to snapshot."),
+                "allow_window_resize": SchemaBuilder.boolean(
+                    description: "Optional. Coordinate drags that start on the window frame (6 pt) or title bar " +
+                        "(28 pt) of the snapshot's window are refused because they move or resize it. Set true " +
+                        "to drag the window itself.",
+                    default: false),
                 "to_app": SchemaBuilder.string(
                     description: "Optional. Target application name when dragging between apps"),
                 "snapshot": SchemaBuilder.string(
@@ -91,15 +104,23 @@ public struct DragTool: MCPTool, MCPWindowObservingTool {
                 target: request.fromTarget,
                 snapshotId: request.snapshotId,
                 parameterName: "from",
-                background: !request.foreground)
+                background: !request.foreground,
+                coordinateSpace: request.coordinateSpace,
+                coordinateReference: request.coordinateReference)
             let toPoint = try await self.resolveLocation(
                 target: request.toTarget,
                 snapshotId: request.snapshotId,
                 parameterName: "to",
-                background: !request.foreground)
+                background: !request.foreground,
+                coordinateSpace: request.coordinateSpace,
+                coordinateReference: request.coordinateReference)
 
             guard fromPoint.point != toPoint.point else {
                 return ToolResponse.error("Start and end points must be different")
+            }
+            if let refusal = await self.windowChromeRefusal(for: request, from: fromPoint.point) {
+                return MCPToolResponseMetadataProjector.preDispatchRefusalResponse(
+                    message: refusal, reason: .invalidRequest)
             }
 
             let setupFocus: MCPInteractionFocusResult? = if request.foreground {

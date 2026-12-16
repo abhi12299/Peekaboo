@@ -25,6 +25,8 @@ public struct SeeTool: MCPTool {
         Do not infer an element's role or type from the shape of its ID. Creates or updates a
         snapshot that tracks UI state. Observation is background-only and does not focus the target
         unless `web_focus` is explicitly enabled for sparse embedded web content.
+        When the result says "Pixel-only window" (a remote desktop or canvas), use coordinate_space: image_pixels
+        with this snapshot for click, drag, scroll and type instead of converting coordinates by hand.
         """
     }
 
@@ -90,8 +92,7 @@ public struct SeeTool: MCPTool {
                     description: "Optional. Maximum AX traversal depth. Env fallback: PEEKABOO_AX_MAX_DEPTH.",
                     minimum: 1),
                 "max_elements": SchemaBuilder.integer(
-                    description:
-                    "Optional. Maximum AX elements to collect. Env fallback: PEEKABOO_AX_MAX_ELEMENTS.",
+                    description: "Optional. Maximum AX elements to collect. Env fallback: PEEKABOO_AX_MAX_ELEMENTS.",
                     minimum: 1),
                 "max_children": SchemaBuilder.integer(
                     description: """
@@ -319,12 +320,9 @@ public struct SeeTool: MCPTool {
             throw OperationError.captureFailed(reason: "Observation did not produce a screenshot path")
         }
         let rawData = try observation.verifiedRawScreenshotData()
-        guard annotate else {
-            return (rawData, nil)
-        }
-        guard
-            Self.sameFile(
-                observation.files.annotatedScreenshotPath, captureArtifact.observationAnnotatedPath)
+        guard annotate,
+              Self.sameFile(
+                  observation.files.annotatedScreenshotPath, captureArtifact.observationAnnotatedPath)
         else {
             return (rawData, nil)
         }
@@ -372,7 +370,7 @@ public struct SeeTool: MCPTool {
     {
         let observation = actionResult.payload
         let finalScreenshot = output.annotatedPath ?? output.screenshotPath
-        let summaryText = await SeeSummaryBuilder(
+        let summaryBuilder = SeeSummaryBuilder(
             snapshot: snapshot,
             elements: elements,
             screenshotPath: finalScreenshot,
@@ -380,7 +378,8 @@ public struct SeeTool: MCPTool {
             traversalBudget: observation.elements?.metadata.windowContext?.traversalBudget,
             selectionSummaries: ObservedTextSelectionSummary.lines(for: observation.elements?.elements.all ?? []),
             observationWarnings: observation.diagnostics.warnings)
-            .build()
+        let summaryText = await summaryBuilder.build()
+        let pixelOnlyWindow = await summaryBuilder.isPixelOnlyWindow()
 
         var content: [MCP.Tool.Content] = [.text(text: summaryText, annotations: nil, _meta: nil)]
         content.append(
@@ -404,7 +403,11 @@ public struct SeeTool: MCPTool {
         summary.captureApp = snapshot.applicationName
         summary.captureWindow = snapshot.windowTitle
 
-        let mergedMeta = ToolEventSummary.merge(summary: summary, into: baseMeta)
+        var mergedMeta = ToolEventSummary.merge(summary: summary, into: baseMeta)
+        if pixelOnlyWindow, case var .object(fields) = mergedMeta {
+            fields["pixel_only_window"] = .bool(true)
+            mergedMeta = .object(fields)
+        }
         return ToolResponse(content: content, meta: mergedMeta)
     }
 

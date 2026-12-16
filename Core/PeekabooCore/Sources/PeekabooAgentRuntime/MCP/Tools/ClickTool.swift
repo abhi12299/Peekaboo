@@ -26,6 +26,8 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
         A delivered click is a success even when its effect is unverified. When the result says its snapshot may be
         reused, keep clicking element IDs from that same explicit snapshot and observe once at the end; otherwise
         run `see` again before the next action.
+        In a pixel-only window (remote desktop), pass coords with coordinate_space: image_pixels and the snapshot,
+        and add expect_text or expect_unchanged so a target that moved is refused instead of clicked.
         \(PeekabooMCPVersion.banner) using openai/gpt-5.6, anthropic/claude-opus-5
         """
     }

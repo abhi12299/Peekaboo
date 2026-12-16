@@ -141,6 +141,9 @@ struct SeeSummaryBuilder {
         await lines.append(contentsOf: self.metadataLines())
         lines.append("Screenshot: \(self.screenshotPath)")
         lines.append("Elements found: \(self.elements.count)")
+        if await self.isPixelOnlyWindow() {
+            lines.append(PixelOnlyWindowHint.text)
+        }
         lines.append(contentsOf: self.selectionSummaries)
         lines.append(contentsOf: self.truncationWarningLines())
         for warning in StaleCaptureWarnings.select(self.observationWarnings) {
@@ -151,6 +154,11 @@ struct SeeSummaryBuilder {
         lines.append("")
         lines.append(SeeElementTextFormatter.interactionHint)
         return lines.joined(separator: "\n")
+    }
+
+    func isPixelOnlyWindow() async -> Bool {
+        guard let metadata = await self.snapshot.screenshotMetadata, metadata.mode == .window else { return false }
+        return PixelOnlyWindowHint.applies(elements: self.elements, windowBounds: metadata.windowInfo?.bounds)
     }
 
     private func headerLines() -> [String] {
