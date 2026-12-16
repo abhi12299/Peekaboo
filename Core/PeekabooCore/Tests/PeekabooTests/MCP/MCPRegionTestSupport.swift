@@ -18,6 +18,8 @@ final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
     var cancellingCapture: Int?
     /// Makes each window capture take this long, like a stalled capture.
     var windowCaptureDelay: Duration?
+    /// The window bounds each window capture reports in its metadata, in order; nil reports none.
+    var reportedWindowBounds: [CGRect] = []
 
     init(_ images: [Data]) {
         self.queued = images
@@ -66,7 +68,9 @@ final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
         self.capturedWindowScales.append(scale)
         if let windowCaptureDelay { try await Task.sleep(for: windowCaptureDelay) }
         let image = self.queued.count > 1 ? self.queued.removeFirst() : self.queued.first ?? Data()
-        return CaptureResult(imageData: image, metadata: CaptureMetadata(size: .zero, mode: .window))
+        let info = self.reportedWindowBounds.isEmpty ? nil : ServiceWindowInfo(
+            windowID: Int(windowID), title: "", bounds: self.reportedWindowBounds.removeFirst())
+        return CaptureResult(imageData: image, metadata: CaptureMetadata(size: .zero, mode: .window, windowInfo: info))
     }
 
     func captureFrontmost(

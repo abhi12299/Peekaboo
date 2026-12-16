@@ -263,8 +263,9 @@ extension VerifyStateTool {
             sampleCount += 1
             await progress.record(sampleCount)
             let image: CGImage
+            let receiptBounds: CGRect?
             do {
-                image = try await probe.windowImage(request.windowID)
+                (image, receiptBounds) = try await probe.windowCapture(request.windowID)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -274,8 +275,12 @@ extension VerifyStateTool {
             }
             // The roi is mapped with the size read before the capture: a window that moved, resized or changed
             // owner meanwhile gives a frame that does not count.
+            // The capture's own bounds, when reported, and its proportions must fit the window too: it may have
+            // changed and changed back while the frame was taken.
             guard let after = self.windowIdentityProvider(request.windowID),
                   after.bounds == window.bounds, after.ownerProcessIdentifier == pid,
+                  receiptBounds.map({ $0.size == window.bounds.size }) ?? true,
+                  MCPScreenRegionProbe.image(image, fits: window.bounds.size),
                   self.processStartIdentityProvider(pid) == pinnedGeneration
             else {
                 previous.removeAll()

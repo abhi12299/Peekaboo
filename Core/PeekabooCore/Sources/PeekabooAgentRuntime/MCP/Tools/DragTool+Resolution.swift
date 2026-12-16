@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import PeekabooAutomation
+import PeekabooFoundation
 
 extension DragTool {
     func resolveLocation(
@@ -139,31 +140,44 @@ enum DragWindowChrome {
     struct LiveWindow: Sendable, Equatable {
         let windowID: Int
         let frame: CGRect
+        var layer = 0
     }
 
-    /// Test seam: the on-screen windows, front to back.
+    /// Test seam: the visible windows of every layer, front to back.
     @TaskLocal static var liveWindowsOverride: [LiveWindow]?
 
-    /// On-screen normal windows, front to back, in global display points with a top-left origin.
+    /// Visible windows of every layer, front to back, in global display points with a top-left origin.
     @MainActor
-    static func liveWindows() -> [LiveWindow] {
+    static func visibleWindows() -> [LiveWindow] {
         if let liveWindowsOverride { return liveWindowsOverride }
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
-        return Self.liveWindows(from: list)
+        return Self.visibleWindows(from: list)
     }
 
-    /// Layer-0 windows that can be seen: transparent and degenerate helper windows are skipped.
+    /// On-screen normal (layer 0) windows, front to back.
+    @MainActor
+    static func liveWindows() -> [LiveWindow] {
+        self.visibleWindows().filter { $0.layer == 0 }
+    }
+
     static func liveWindows(from list: [[String: Any]]) -> [LiveWindow] {
+        self.visibleWindows(from: list).filter { $0.layer == 0 }
+    }
+
+    /// Windows that can be seen: transparent and degenerate helper windows and Peekaboo's own click-through
+    /// overlays (phantom cursor, activity pill) are skipped.
+    static func visibleWindows(from list: [[String: Any]]) -> [LiveWindow] {
         list.compactMap { info in
-            guard (info[kCGWindowLayer as String] as? Int) == 0,
+            guard let layer = info[kCGWindowLayer as String] as? Int,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  (info[kCGWindowName as String] as? String) != PhantomCursorEndpoint.windowTitle,
                   let number = info[kCGWindowNumber as String] as? Int,
                   let boundsInfo = info[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: boundsInfo as CFDictionary),
                   frame.width > 1, frame.height > 1
             else { return nil }
-            return LiveWindow(windowID: number, frame: frame)
+            return LiveWindow(windowID: number, frame: frame, layer: layer)
         }
     }
 

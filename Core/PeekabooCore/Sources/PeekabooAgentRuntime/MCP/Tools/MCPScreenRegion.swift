@@ -104,12 +104,27 @@ struct MCPScreenRegionProbe {
 
     /// A capture of the exact window (never what covers it), decoded.
     func windowImage(_ windowID: CGWindowID, scale: CaptureScalePreference = .native) async throws -> CGImage {
-        let data = try await self.screenCapture.captureWindow(windowID: windowID, visualizerMode: .none, scale: scale)
-            .imageData
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+        try await self.windowCapture(windowID, scale: scale).image
+    }
+
+    /// A capture of the exact window with the bounds its own metadata reports, when it reports them.
+    func windowCapture(
+        _ windowID: CGWindowID,
+        scale: CaptureScalePreference = .native) async throws -> (image: CGImage, bounds: CGRect?)
+    {
+        let result = try await self.screenCapture.captureWindow(windowID: windowID, visualizerMode: .none, scale: scale)
+        guard let source = CGImageSourceCreateWithData(result.imageData as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else { throw PeekabooError.operationError(message: "The window capture could not be decoded.") }
-        return image
+        return (image, result.metadata.windowInfo?.bounds)
+    }
+
+    /// True when the image has the proportions of a window of `size` (within 2%), so a crop maps the roi right.
+    nonisolated static func image(_ image: CGImage, fits size: CGSize) -> Bool {
+        guard size.width > 0, size.height > 0, image.width > 0, image.height > 0 else { return false }
+        let scaleX = CGFloat(image.width) / size.width
+        let scaleY = CGFloat(image.height) / size.height
+        return abs(scaleX - scaleY) <= 0.02 * max(scaleX, scaleY)
     }
 
     /// The part of a window capture under `roi` (window points from the top-left), at the capture's scale.
@@ -192,12 +207,25 @@ struct MCPScreenRegionProbe {
     func verifyingTypedText(
         _ expected: String,
         in region: CGRect,
+        cleared: Bool,
         action: () async throws -> ToolResponse) async throws -> ToolResponse
     {
+        // The line before typing is the prefix the typed text must follow; nothing is guessed about prompts.
+        // When it cannot be read, only the typed text alone on the line counts.
+        var beforeLines: [String]?
+        var beforeError: String?
+        do {
+            beforeLines = try await self.lines(region)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            beforeError = error.localizedDescription
+        }
         let response = try await action()
         guard !response.isError else { return response }
         try await Task.sleep(for: self.settle)
         var meta = response.meta?.objectValue ?? [:]
+        if let beforeError { meta["ocr_before_error"] = .string(beforeError) }
         let observedLines: [String]
         do {
             observedLines = try await self.lines(region)
@@ -214,59 +242,66 @@ struct MCPScreenRegionProbe {
                 meta: .object(meta))
         }
         let observed = observedLines.joined(separator: "\n")
-        let matches = Self.currentLineEnds(with: expected, lines: observedLines)
+        let matches = Self.typedLineMatches(expected, before: beforeLines, after: observedLines, cleared: cleared)
         meta["ocr_match"] = .bool(matches)
         meta["ocr_text"] = .string(String(observed.prefix(2000)))
         guard !matches else {
             return ToolResponse(content: response.content, isError: false, meta: .object(meta))
         }
-        let message = "Typed text was dispatched, but OCR of the region does not show it at the end of the " +
-            "current line. Expected: \"\(expected)\". Observed: \"\(observed.prefix(500))\". Check the line " +
-            "before pressing Enter; slower typing (min_key_delay_ms, chunk_size) may help."
+        let message = "Typed text was dispatched, but OCR of the region does not show the line read before " +
+            "typing followed by exactly the typed text. Expected: \"\(expected)\". " +
+            "Observed: \"\(observed.prefix(500))\". Check the line before pressing Enter; slower typing " +
+            "(min_key_delay_ms, chunk_size) may help."
         return ToolResponse(
             content: [.text(text: message, annotations: nil, _meta: nil)],
             isError: true,
             meta: .object(meta))
     }
 
-    /// Characters a console draws as its caret, which OCR may read after the typed text.
+    /// Characters a console draws as its caret, which OCR may read after the text.
     nonisolated static let caretGlyphs: Set<Character> = ["_", "|", "▌", "█", "▏"]
-    /// Last characters of common shell prompts (PowerShell, cmd, bash, zsh, fish, Python).
-    nonisolated static let promptEnds: Set<Character> = [">", "$", "#", "%", "❯", "➜", ":", "]", ")", "»"]
 
-    /// True when the current line is a prompt (or nothing) followed by exactly the typed text, so another command
-    /// in front or a missing space between words does not count. On one line whitespace runs collapse to one
-    /// space, so word boundaries matter. A terminal may wrap a long line: then the last lines join without
-    /// whitespace, and an older matching line above a different current line does not count. One caret glyph
-    /// after the text is allowed.
-    nonisolated static func currentLineEnds(with expected: String, lines: [String]) -> Bool {
-        let target = Self.collapsedWhitespace(expected)
-        guard !target.isEmpty else { return false }
-        let current = lines.map(Self.collapsedWhitespace).filter { !$0.isEmpty }
-        guard let last = current.last else { return false }
-        var candidates = [last]
-        if let glyph = last.last, Self.caretGlyphs.contains(glyph), target.last != glyph {
-            candidates.append(Self.collapsedWhitespace(String(last.dropLast())))
+    /// True when the current line after typing is the last line read before typing followed by exactly the typed
+    /// text, or the typed text alone (an emptied field; the only form when `cleared` or when nothing was read
+    /// before). Whitespace runs collapse to one space, so word boundaries count; the join between the earlier
+    /// line and the text may hold one space (OCR drops a prompt's trailing space). A line the terminal wrapped is
+    /// joined from the last lines with or without a space at each break, the one place OCR cannot tell. One caret
+    /// glyph after the text is allowed.
+    nonisolated static func typedLineMatches(
+        _ expected: String,
+        before: [String]?,
+        after: [String],
+        cleared: Bool) -> Bool
+    {
+        let text = Self.collapsedWhitespace(expected)
+        guard !text.isEmpty else { return false }
+        var accepted: Set<String> = [text]
+        if !cleared, let previous = before?.map(Self.collapsedWhitespace).last(where: { !$0.isEmpty }) {
+            let prefix = Self.withoutCaret(previous)
+            accepted.insert(Self.collapsedWhitespace(prefix + expected))
+            accepted.insert(Self.collapsedWhitespace(prefix + " " + expected))
         }
-        for line in candidates where line.hasSuffix(target) {
-            if Self.isPrompt(String(line.dropLast(target.count))) { return true }
-        }
-        // A wrapped line: join the last lines from the bottom while they still form the end of the text.
-        let tight = Self.withoutWhitespace(target)
-        var joined = Self.withoutWhitespace(candidates.last ?? last)
-        guard tight.hasSuffix(joined) else { return false }
-        for line in current.dropLast().reversed() {
-            joined = Self.withoutWhitespace(line) + joined
-            if joined.hasSuffix(tight) { return Self.isPrompt(String(joined.dropLast(tight.count))) }
-            if !tight.hasSuffix(joined) { return false }
+        let lines = after.map(Self.collapsedWhitespace).filter { !$0.isEmpty }
+        for count in 1...max(1, min(4, lines.count)) where count <= lines.count {
+            for joined in Self.joins(Array(lines.suffix(count))) {
+                if accepted.contains(joined) || accepted.contains(Self.withoutCaret(joined)) { return true }
+            }
         }
         return false
     }
 
-    nonisolated static func isPrompt(_ prefix: String) -> Bool {
-        let trimmed = prefix.trimmingCharacters(in: .whitespaces)
-        guard let last = trimmed.last else { return true }
-        return Self.promptEnds.contains(last)
+    /// Every way to join `lines` with "" or " " at each break.
+    nonisolated static func joins(_ lines: [String]) -> [String] {
+        guard var results = lines.first.map({ [$0] }) else { return [] }
+        for line in lines.dropFirst() {
+            results = results.flatMap { [$0 + line, $0 + " " + line] }
+        }
+        return results
+    }
+
+    nonisolated static func withoutCaret(_ line: String) -> String {
+        guard let last = line.last, caretGlyphs.contains(last) else { return line }
+        return Self.collapsedWhitespace(String(line.dropLast()))
     }
 
     nonisolated static func collapsedWhitespace(_ text: String) -> String {

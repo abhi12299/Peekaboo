@@ -304,19 +304,17 @@ extension MCPClickExpectationTests {
     }
 
     /// A foreground click goes to whatever is on top at the point. If another window covers the target, the
-    /// window capture still looks unchanged, so the click is refused.
-    @Test
-    func `expect unchanged refuses a foreground click on a covered target`() async throws {
+    /// window capture still looks unchanged, so the click is refused. A floating panel counts; a window list
+    /// without the target at the point is refused too.
+    @Test(arguments: CoverCase.allCases)
+    func `expect unchanged refuses a foreground click on a covered target`(_ covering: CoverCase) async throws {
         let fixture = try await self.unchangedFixture(
             snapshotImage: RegionTestImages.png(width: 1000, height: 500),
             imageSize: CGSize(width: 1000, height: 500),
             viewport: nil,
             now: RegionTestImages.png(width: 1000, height: 500))
         defer { try? FileManager.default.removeItem(at: fixture.path) }
-        let windows = [
-            DragWindowChrome.LiveWindow(windowID: 99, frame: CGRect(x: 500, y: 200, width: 300, height: 300)),
-            DragWindowChrome.LiveWindow(windowID: 42, frame: CGRect(x: 100, y: 50, width: 1000, height: 500)),
-        ]
+        let windows = covering.windows
 
         let response = try await DragWindowChrome.$liveWindowsOverride.withValue(windows) {
             try await ClickTool(context: fixture.context).execute(arguments: ToolArguments(raw: [
@@ -338,4 +336,26 @@ struct UnchangedFixture {
     let capture: SequencedAreaCaptureService
     let snapshotID: String
     let path: URL
+}
+
+enum CoverCase: CaseIterable, Sendable {
+    case normalWindow
+    case floatingPanel
+    case noWindowAtPoint
+
+    var windows: [DragWindowChrome.LiveWindow] {
+        let target = DragWindowChrome.LiveWindow(windowID: 42, frame: CGRect(x: 100, y: 50, width: 1000, height: 500))
+        switch self {
+        case .normalWindow:
+            return [
+                DragWindowChrome.LiveWindow(windowID: 99, frame: CGRect(x: 500, y: 200, width: 300, height: 300)),
+                target,
+            ]
+        case .floatingPanel:
+            return [DragWindowChrome.LiveWindow(
+                windowID: 98, frame: CGRect(x: 500, y: 200, width: 300, height: 300), layer: 3), target]
+        case .noWindowAtPoint:
+            return [DragWindowChrome.LiveWindow(windowID: 42, frame: CGRect(x: 2000, y: 50, width: 100, height: 100))]
+        }
+    }
 }

@@ -24,7 +24,7 @@ struct MCPVerifyRegionTests {
 
     @Test
     func `region text succeeds on the sample where the text appears`() async throws {
-        let capture = SequencedAreaCaptureService([RegionTestImages.png()])
+        let capture = SequencedAreaCaptureService([Self.windowImage()])
         let ocr = QueuedOCR(["", "", "Ran 12 tests. Done"])
         let context = await MCPToolTestHelpers.makeContext(screenCapture: capture)
         let tool = VerifyStateTool(
@@ -248,7 +248,8 @@ struct MCPVerifyRegionTests {
     /// does not count.
     @Test
     func `a sample taken while the window changed does not count`() async throws {
-        let capture = SequencedAreaCaptureService([Self.windowImage()])
+        // Frames of the resized window, so only the change during the first capture can drop a sample.
+        let capture = SequencedAreaCaptureService([RegionTestImages.png(width: 900, height: 600)])
         let lookups = LookupCounter()
         let resized = SystemWindowIdentity(
             windowID: 77, ownerProcessIdentifier: 4242, title: "VDI",
@@ -262,6 +263,34 @@ struct MCPVerifyRegionTests {
 
         let response = try await MCPScreenRegionProbe.$ocrRecognizer.withValue(QueuedOCR(["Done"])) {
             try await tool.execute(arguments: ToolArguments(raw: [
+                "pid": 4242, "window_id": 77, "timeout_ms": 5000, "predicates": [Self.textPredicate],
+            ]))
+        }
+
+        #expect(response.meta?.objectValue?["status"] == .string("satisfied"))
+        #expect(response.meta?.objectValue?["sample_count"] == .int(2))
+    }
+
+    /// A frame whose size does not fit the window read before and after it (it changed and changed back during
+    /// the capture) is not mapped with the wrong size: that sample does not count.
+    @Test(arguments: [true, false])
+    func `a capture that does not match the window does not count`(byReceipt: Bool) async throws {
+        let capture: SequencedAreaCaptureService
+        if byReceipt {
+            capture = SequencedAreaCaptureService([Self.windowImage()])
+            capture.reportedWindowBounds = [
+                CGRect(x: 100, y: 50, width: 900, height: 600),
+                Self.window.bounds,
+            ]
+        } else {
+            capture = SequencedAreaCaptureService([
+                RegionTestImages.png(width: 900, height: 600),
+                Self.windowImage(),
+            ])
+        }
+
+        let response = try await MCPScreenRegionProbe.$ocrRecognizer.withValue(QueuedOCR(["Done"])) {
+            try await self.tool(capture: capture).execute(arguments: ToolArguments(raw: [
                 "pid": 4242, "window_id": 77, "timeout_ms": 5000, "predicates": [Self.textPredicate],
             ]))
         }

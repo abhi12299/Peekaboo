@@ -356,9 +356,14 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
             {
                 // A foreground click lands on whatever is on top at the point; a window capture cannot see a
                 // window that covers the target, so the target window must be the front one there.
+                // Any layer counts (a floating panel takes the click); a high-layer window that fills a display
+                // is an overlay. No window at the point fails closed.
                 if sharedPointer {
-                    let front = DragWindowChrome.liveWindows().first { $0.frame.contains(point) }
-                    if let front, front.windowID != windowID {
+                    let screens = DragWindowChrome.screenFrames()
+                    let front = DragWindowChrome.visibleWindows().first {
+                        $0.frame.contains(point) && !($0.layer != 0 && screens.contains($0.frame))
+                    }
+                    if front?.windowID != windowID {
                         throw ClickToolError(
                             "Another window covers the target at (\(Int(point.x)), \(Int(point.y))). Nothing was " +
                                 "clicked; bring the window to the front or observe again.",

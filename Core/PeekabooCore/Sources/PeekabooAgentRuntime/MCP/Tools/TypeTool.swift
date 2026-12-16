@@ -74,8 +74,9 @@ public struct TypeTool: MCPTool, MCPWindowObservingTool {
             remote desktops, where typing cannot be read back. It is evidence, not verified delivery.
             """),
             "verify": SchemaBuilder.string(
-                description: "Optional. ocr: after typing, read roi back with OCR and return an error if the typed " +
-                    "text is not there. Never presses Enter. Needs text and roi.",
+                description: "Optional. ocr: read roi with OCR before and after typing and return an error " +
+                    "unless the line now shows what it showed before followed by exactly the text. Type a whole " +
+                    "line or its continuation; line breaks are refused. Never presses Enter. Needs text and roi.",
                 enum: ["ocr"]),
             "chunk_size": SchemaBuilder.integer(description: """
             Optional. Pause after every N characters (0 turns chunking off). Remote-desktop windows default to 64; \
@@ -169,7 +170,16 @@ public struct TypeTool: MCPTool, MCPWindowObservingTool {
                 guard let region, let text = arguments.getString("text"), !text.isEmpty else {
                     throw TypeToolValidationError("verify=ocr needs text and roi: the region where the line appears")
                 }
-                return try await probe.verifyingTypedText(text, in: region, action: type)
+                // The check reads one line; a line break would press Return and could run the text first.
+                guard !text.contains(where: \.isNewline) else {
+                    throw TypeToolValidationError(
+                        "verify=ocr checks one line and never presses Enter; remove the line breaks from text.")
+                }
+                return try await probe.verifyingTypedText(
+                    text,
+                    in: region,
+                    cleared: arguments.getBool("clear") ?? false,
+                    action: type)
             case let other?:
                 throw TypeToolValidationError("Invalid verify '\(other)'. Use ocr.")
             }
