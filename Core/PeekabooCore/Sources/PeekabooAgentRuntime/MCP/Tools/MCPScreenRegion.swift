@@ -77,4 +77,36 @@ struct MCPScreenRegionProbe {
             "\(Int(region.minX)),\(Int(region.minY)),\(Int(region.width)),\(Int(region.height))")
         return ToolResponse(content: response.content, isError: response.isError, meta: .object(meta))
     }
+
+    /// After a successful `action`, OCRs the region and checks that it shows `expected`. A mismatch turns the
+    /// response into an error that keeps the action's metadata, so the agent stops before pressing Enter.
+    func verifyingTypedText(
+        _ expected: String,
+        in region: CGRect,
+        action: () async throws -> ToolResponse) async throws -> ToolResponse
+    {
+        let response = try await action()
+        guard !response.isError else { return response }
+        try await Task.sleep(for: self.settle)
+        let observed = try await self.text(region)
+        let matches = Self.normalized(observed).contains(Self.normalized(expected))
+        var meta = response.meta?.objectValue ?? [:]
+        meta["ocr_match"] = .bool(matches)
+        meta["ocr_text"] = .string(String(observed.prefix(2000)))
+        guard !matches else {
+            return ToolResponse(content: response.content, isError: false, meta: .object(meta))
+        }
+        let message = "Typed text was dispatched, but OCR of the region does not show it. Expected: " +
+            "\"\(expected)\". Observed: \"\(observed.prefix(500))\". Check the line before pressing Enter; " +
+            "slower typing (min_key_delay_ms, chunk_size) may help."
+        return ToolResponse(
+            content: [.text(text: message, annotations: nil, _meta: nil)],
+            isError: true,
+            meta: .object(meta))
+    }
+
+    /// Collapses whitespace so OCR spacing differences do not count as a mismatch.
+    static func normalized(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
 }

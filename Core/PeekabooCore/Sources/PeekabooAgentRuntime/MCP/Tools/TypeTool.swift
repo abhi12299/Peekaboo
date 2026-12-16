@@ -73,6 +73,10 @@ public struct TypeTool: MCPTool, MCPWindowObservingTool {
             response then reports visible_change (changed or unchanged). Use it for pixel-only windows such as \
             remote desktops, where typing cannot be read back. It is evidence, not verified delivery.
             """),
+            "verify": SchemaBuilder.string(
+                description: "Optional. ocr: after typing, read roi back with OCR and return an error if the typed " +
+                    "text is not there. Never presses Enter. Needs text and roi.",
+                enum: ["ocr"]),
             "chunk_size": SchemaBuilder.integer(description: """
             Optional. Pause after every N characters. Remote-desktop windows default to 64; other apps do not chunk.
             """),
@@ -145,12 +149,23 @@ public struct TypeTool: MCPTool, MCPWindowObservingTool {
             let request = try self.parseRequest(arguments: arguments)
             let pacing = try Self.typingPacingRequest(arguments: arguments)
             let region = try MCPRegionArgument.parse(arguments.getString("roi"))
-            return try await MCPScreenRegionProbe(screenCapture: self.context.screenCapture)
-                .reportingVisibleChange(in: region) {
-                    try await TypingPacing.$requested.withValue(pacing) {
-                        try await self.performType(request: request, mutationTracker: mutationTracker)
-                    }
+            let probe = MCPScreenRegionProbe(screenCapture: self.context.screenCapture)
+            let type: () async throws -> ToolResponse = {
+                try await TypingPacing.$requested.withValue(pacing) {
+                    try await self.performType(request: request, mutationTracker: mutationTracker)
                 }
+            }
+            switch arguments.getString("verify") {
+            case nil:
+                return try await probe.reportingVisibleChange(in: region, action: type)
+            case "ocr"?:
+                guard let region, let text = arguments.getString("text"), !text.isEmpty else {
+                    throw TypeToolValidationError("verify=ocr needs text and roi: the region where the line appears")
+                }
+                return try await probe.verifyingTypedText(text, in: region, action: type)
+            case let other?:
+                throw TypeToolValidationError("Invalid verify '\(other)'. Use ocr.")
+            }
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as MCPRegionArgumentError {
