@@ -93,8 +93,9 @@ struct MCPPressTargetMetadataTests {
             Issue.record("Missing press response text")
             return
         }
-        #expect(message.contains("dispatched but not verified"))
-        #expect(message.contains("observe the target before retrying"))
+        // This fork reports accepted-but-unverified input as a success with a warning (MCPDeliveredUnverifiedInput).
+        #expect(message.contains("Dispatched press"))
+        #expect(message.contains("delivery is unverified and unsafe to retry blindly"))
         for metadata in try Self.metadata(response) {
             #expect(metadata["total_presses"] == .int(4))
             #expect(metadata["state"] == .string("dispatched_unverified"))
