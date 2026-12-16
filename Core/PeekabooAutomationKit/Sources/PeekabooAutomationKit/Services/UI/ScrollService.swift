@@ -577,8 +577,11 @@ public final class ScrollService {
     /// unless someone moved it in the meantime.
     private func performForegroundPointScroll(_ request: ScrollRequest, at point: CGPoint) async throws -> Int {
         let original = self.syntheticInputDriver.currentLocation()
-        let activityToken = self.syntheticInputDriver.sharedInputActivityToken()
-        try await self.moveMouseToPoint(point)
+        // The restore check compares the session's input counters with this token, so the token must count
+        // our own move and wheel events; any other change means someone else used the pointer.
+        var activityToken = self.syntheticInputDriver.sharedInputActivityToken()
+        try self.syntheticInputDriver.move(to: point)
+        activityToken = activityToken.afterMouseMove()
         defer {
             if let original {
                 _ = try? self.syntheticInputDriver.restoreCursorIfOwned(
@@ -587,13 +590,19 @@ public final class ScrollService {
                     activityToken: activityToken)
             }
         }
+        try await Task.sleep(for: .milliseconds(50))
         let (deltaX, deltaY) = self.getScrollDeltas(for: request.direction)
-        return try await self.performScroll(ScrollExecutionContext(
-            startingPoint: point,
-            deltas: (deltaX, deltaY),
-            amount: request.amount,
-            smooth: request.smooth,
-            delay: request.delay))
+        let ticks = try await self.performScroll(
+            ScrollExecutionContext(
+                startingPoint: point,
+                deltas: (deltaX, deltaY),
+                amount: request.amount,
+                smooth: request.smooth,
+                delay: request.delay),
+            afterTick: { activityToken = activityToken.afterScrollInput() })
+        // A receiver that reads the pointer late (a remote canvas) must see the last tick before the restore.
+        try? await Task.sleep(for: .milliseconds(50))
+        return ticks
     }
 
     private func bundleIdentifier(snapshotId: String?) async -> String? {
@@ -648,7 +657,10 @@ public final class ScrollService {
             snapshots: self.snapshotManager)
     }
 
-    private func performScroll(_ context: ScrollExecutionContext) async throws -> Int {
+    private func performScroll(
+        _ context: ScrollExecutionContext,
+        afterTick: () -> Void = {}) async throws -> Int
+    {
         let absoluteAmount = abs(context.amount)
         let (tickCount, tickSize) = self.tickConfiguration(amount: absoluteAmount, smooth: context.smooth)
         let defaultDelay = context.smooth ? 10 : 0
@@ -657,6 +669,7 @@ public final class ScrollService {
 
         for tick in 0..<tickCount {
             try self.postScrollTick(context: context, tickSize: tickSize)
+            afterTick()
             if tick < tickCount - 1 {
                 try await GestureService.pauseBetweenSteps(for: delay)
             }

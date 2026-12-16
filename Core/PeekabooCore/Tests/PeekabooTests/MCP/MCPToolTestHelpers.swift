@@ -96,7 +96,8 @@ enum MCPToolTestHelpers {
         executionPolicy: MCPToolExecutionPolicy = .backgroundOnly,
         temporaryClipboardPasteGranted: Bool = false,
         exactWindowMetadataProvider: any ExactWindowMetadataProviding = SystemExactWindowMetadataProvider(),
-        capturePreflightRefusal: MCPToolCapturePreflightRefusal? = nil) async
+        capturePreflightRefusal: MCPToolCapturePreflightRefusal? = nil,
+        executionHost: PeekabooServiceExecutionHost = .local) async
         -> MCPToolContext
     {
         await MainActor.run {
@@ -138,6 +139,7 @@ enum MCPToolTestHelpers {
                 executionAuthority: .init(
                     basePolicy: executionPolicy,
                     temporaryClipboardPasteGranted: temporaryClipboardPasteGranted),
+                executionHost: executionHost,
                 capturePreflightRefusal: capturePreflightRefusal)
         }
     }

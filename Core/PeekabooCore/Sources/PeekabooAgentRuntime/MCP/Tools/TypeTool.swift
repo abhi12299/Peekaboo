@@ -78,10 +78,11 @@ public struct TypeTool: MCPTool, MCPWindowObservingTool {
                     "text is not there. Never presses Enter. Needs text and roi.",
                 enum: ["ocr"]),
             "chunk_size": SchemaBuilder.integer(description: """
-            Optional. Pause after every N characters. Remote-desktop windows default to 64; other apps do not chunk.
+            Optional. Pause after every N characters (0 turns chunking off). Remote-desktop windows default to 64; \
+            other apps do not chunk. With the remote defaults a 500-character line takes about 30-40 s, by design.
             """),
             "chunk_pause_ms": SchemaBuilder.integer(description: """
-            Optional. Pause between chunks in milliseconds. Remote-desktop windows default to 300.
+            Optional. Pause between chunks in milliseconds. Default 300 whenever chunks are on.
             """),
             "min_key_delay_ms": SchemaBuilder.integer(description: """
             Optional. Minimum delay after each key in milliseconds. Remote-desktop windows default to 40, because \
@@ -148,6 +149,12 @@ public struct TypeTool: MCPTool, MCPWindowObservingTool {
         do {
             let request = try self.parseRequest(arguments: arguments)
             let pacing = try Self.typingPacingRequest(arguments: arguments)
+            // The pacing request is task-local; a Bridge host types in another process and would never see it.
+            if pacing != nil, self.context.executionHost == .remote {
+                throw TypeToolValidationError(
+                    "chunk_size, chunk_pause_ms and min_key_delay_ms need a local host; this server types through " +
+                        "a Bridge host, which applies its own remote-desktop defaults. Leave them out.")
+            }
             let region = try MCPRegionArgument.parse(arguments.getString("roi"))
             let probe = MCPScreenRegionProbe(screenCapture: self.context.screenCapture)
             let type: () async throws -> ToolResponse = {

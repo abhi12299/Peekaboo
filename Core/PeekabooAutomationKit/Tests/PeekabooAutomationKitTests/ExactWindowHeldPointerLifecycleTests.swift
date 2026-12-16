@@ -501,7 +501,9 @@ private struct Fixture {
     func dragRequest(
         steps: Int = 5,
         to: CGPoint = CGPoint(x: 180, y: 190),
-        button: ExactWindowHeldPointerButton = .left) throws -> ExactWindowDragRequest
+        button: ExactWindowHeldPointerButton = .left,
+        holdMilliseconds: Int? = nil,
+        settleMilliseconds: Int? = nil) throws -> ExactWindowDragRequest
     {
         try ExactWindowDragRequest(
             snapshotID: "ps1_0123456789abcdef0123456789abcdef",
@@ -510,7 +512,9 @@ private struct Fixture {
             to: to,
             durationMilliseconds: 100,
             steps: steps,
-            button: button)
+            button: button,
+            holdMilliseconds: holdMilliseconds,
+            settleMilliseconds: settleMilliseconds)
     }
 }
 
@@ -578,6 +582,24 @@ extension ExactWindowHeldPointerLifecycleTests {
         #expect(recorded.last?.duration == .milliseconds(150))
         #expect(recorded.last?.postedCount == 2 + request.steps)
         #expect(recorded.count == request.steps + 2)
+    }
+
+    /// The hold lease must cover the pauses too: hold_ms and settle_ms of up to 5 s each are allowed.
+    @Test
+    func `a background drag with long hold and settle pauses completes before its lease expires`() async throws {
+        var state: PointerState?
+        let fixture = self.makeFixture(dragSleeper: { duration in
+            state?.monotonicNow = state!.monotonicNow.advanced(by: duration)
+            // Let the watchdog (2 ms real-time ticks) see the advanced clock.
+            try await Task.sleep(for: .milliseconds(10))
+        })
+        state = fixture.state
+        let request = try fixture.dragRequest(button: .left, holdMilliseconds: 2000, settleMilliseconds: 2000)
+
+        let result = try await fixture.lifecycle.drag(request: request, boundTo: nil)
+
+        #expect(result.outcome?.state != .refused)
+        #expect(fixture.state.postedTypes.count == request.dispatchedUnitCount)
     }
 
     @Test

@@ -29,6 +29,28 @@ struct MCPTypeTypingPacingTests {
             minimumKeyDelayMilliseconds: 45))
     }
 
+    /// A Bridge host types in another process: a task-local pacing request cannot reach it. Refuse explicit
+    /// pacing there instead of dropping it; the host still applies its own remote-desktop defaults.
+    @Test
+    func `type refuses explicit pacing on a remote host instead of dropping it`() async throws {
+        let automation = PacingRecordingTypeAutomation(accessibilityGranted: true)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation, executionHost: .remote)
+
+        let response = try await TypeTool(context: context).execute(arguments: ToolArguments(raw: [
+            "text": "hello",
+            "foreground": true,
+            "chunk_size": 32,
+        ]))
+
+        #expect(response.isError)
+        let text = response.content.compactMap { content -> String? in
+            if case let .text(text, _, _) = content { return text }
+            return nil
+        }.joined()
+        #expect(text.contains("chunk_size"))
+        #expect(automation.typeActionsCallCount == 0)
+    }
+
     @Test
     func `type without pacing arguments leaves the target default`() async throws {
         let automation = PacingRecordingTypeAutomation(accessibilityGranted: true)

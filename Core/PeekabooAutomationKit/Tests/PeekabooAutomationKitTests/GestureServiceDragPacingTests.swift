@@ -38,6 +38,29 @@ struct GestureServiceDragPacingTests {
         ])
     }
 
+    /// Step pauses go through the same injected sleeper as the hold and settle pauses.
+    @Test
+    func `step pauses use the drag sleeper`() async throws {
+        let recorder = DragTimelineRecorder()
+
+        try await recorder.makeService(isRemoteCanvas: false).drag(DragOperationRequest(
+            from: CGPoint(x: 0, y: 0),
+            to: CGPoint(x: 100, y: 0),
+            duration: 300,
+            steps: 4,
+            modifiers: nil,
+            profile: .linear,
+            holdMilliseconds: 0,
+            settleMilliseconds: 0))
+
+        let sleeps = recorder.steps.compactMap { step -> Int? in
+            if case let .sleep(milliseconds) = step { return milliseconds }
+            return nil
+        }
+        #expect(sleeps.count == 3)
+        #expect(sleeps.allSatisfy { $0 > 0 })
+    }
+
     struct PacingCase: Sendable {
         let isRemoteCanvas: Bool
         let hold: Int?

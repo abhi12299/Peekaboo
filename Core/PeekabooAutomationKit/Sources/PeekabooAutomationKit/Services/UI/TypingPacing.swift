@@ -33,7 +33,13 @@ public struct TypingPacing: Sendable, Equatable {
     /// The pacing for one typing request: the target's default with the request's fields on top.
     static func resolve(requested: Request?, isRemoteCanvas: Bool) -> TypingPacing {
         var pacing = isRemoteCanvas ? TypingPacing.remoteCanvasDefault : TypingPacing.unpaced
-        if let chunkSize = requested?.chunkSize { pacing.chunkSize = chunkSize > 0 ? chunkSize : nil }
+        if let chunkSize = requested?.chunkSize {
+            pacing.chunkSize = chunkSize > 0 ? chunkSize : nil
+            // A chunk size alone still pauses between chunks.
+            if chunkSize > 0, pacing.chunkPauseMilliseconds == 0 {
+                pacing.chunkPauseMilliseconds = TypingPacing.remoteCanvasDefault.chunkPauseMilliseconds
+            }
+        }
         if let pause = requested?.chunkPauseMilliseconds { pacing.chunkPauseMilliseconds = max(0, pause) }
         if let floor = requested?.minimumKeyDelayMilliseconds { pacing.minimumKeyDelayMilliseconds = max(0, floor) }
         return pacing

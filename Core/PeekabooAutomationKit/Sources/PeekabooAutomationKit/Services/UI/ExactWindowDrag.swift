@@ -7,6 +7,8 @@ import PeekabooFoundation
 public struct ExactWindowDragRequest: Codable, Equatable, Sendable {
     public static let durationMillisecondsRange = 1...10000
     public static let sampleCountRange = 1...96
+    /// Each of hold and settle; with the longest path and the grace period the lease stays within 30 s.
+    public static let pauseMillisecondsRange = 0...5000
 
     public let snapshotID: String
     public let target: UIAutomationTarget.ExactWindow
@@ -52,6 +54,8 @@ public struct ExactWindowDragRequest: Codable, Equatable, Sendable {
         guard SnapshotReference(rawValue: self.snapshotID) != nil,
               Self.durationMillisecondsRange.contains(self.durationMilliseconds),
               Self.sampleCountRange.contains(self.steps),
+              self.holdMilliseconds.map(Self.pauseMillisecondsRange.contains) ?? true,
+              self.settleMilliseconds.map(Self.pauseMillisecondsRange.contains) ?? true,
               self.target.identity.ownerProcessIdentifier > 0,
               self.target.identity.ownerProcessStartIdentity > 0,
               self.target.identity.windowID > 0, UInt32(exactly: self.target.identity.windowID) != nil,
@@ -66,7 +70,8 @@ public struct ExactWindowDragRequest: Codable, Equatable, Sendable {
             throw DesktopActionFailure.preDispatchRefusal(
                 reason: .invalidRequest,
                 message: "Background drag requires distinct finite endpoints inside one exact snapshot window, " +
-                    "a duration of 1...10000 milliseconds, and 1...96 samples.",
+                    "a duration of 1...10000 milliseconds, 1...96 samples, and hold and settle pauses of " +
+                    "0...5000 milliseconds.",
                 hint: "Capture the exact window again; use explicit foreground mode for cross-window gestures.")
         }
     }

@@ -320,7 +320,11 @@ public final class GestureService {
             self.postEvent(dragEvent)
             lastPoint = point
             if index < path.count - 1 {
-                try await Self.pauseBetweenSteps(for: delay)
+                if delay > .zero {
+                    try await self.sleep(delay)
+                } else {
+                    try await Self.pauseBetweenSteps(for: delay)
+                }
             }
         }
         if pacing.settleMilliseconds > 0 {

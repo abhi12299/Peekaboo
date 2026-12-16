@@ -25,6 +25,23 @@ struct TypeServiceTypingPacingTests {
         #expect(fixture.typedCharacterCountAtChunkPauses == [64, 128, 192])
     }
 
+    /// A chunk size alone must still pause: the pause defaults to the remote-canvas value on any target.
+    @Test
+    func `a chunk size without a pause uses the default pause`() async throws {
+        let fixture = TypingPacingFixture(isRemoteCanvas: false)
+        defer { fixture.cleanup() }
+
+        try await TypingPacing.$requested.withValue(
+            TypingPacing.Request(chunkSize: 64, chunkPauseMilliseconds: nil, minimumKeyDelayMilliseconds: nil))
+        {
+            _ = try await fixture.service.typeActions(
+                [.text(String(repeating: "a", count: 130))], cadence: .fixed(milliseconds: 0), snapshotId: nil)
+        }
+
+        #expect(fixture.typedCharacterCountAtChunkPauses == [64, 128])
+        #expect(fixture.sleeps.filter { $0 == 300_000_000 }.count == 2)
+    }
+
     @Test(arguments: [(0, UInt64(40_000_000)), (50, UInt64(50_000_000))])
     func `a per-key delay floor raises faster cadences only`(cadenceMilliseconds: Int, expected: UInt64) async throws {
         let fixture = TypingPacingFixture(isRemoteCanvas: false)

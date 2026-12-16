@@ -56,8 +56,9 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
                     default: false),
                 "method": SchemaBuilder.string(
                     description: "Optional. wheel (default) or keys. keys presses Page Up/Page Down (arrows for " +
-                        "left/right) amount times in the focused window; requires foreground=true. Use it for " +
-                        "remote-desktop windows, where wheel events may not reach the remote page.",
+                        "left/right) amount times (one page each) in the focused window, or in the app/window " +
+                        "target after focusing it; requires foreground=true. Use it for remote-desktop windows, " +
+                        "where wheel events may not reach the remote page.",
                     enum: ["wheel", "keys"]),
                 MCPActionObservation.argumentName: MCPActionObservation.schemaProperty,
                 "foreground": SchemaBuilder.boolean(
@@ -118,25 +119,24 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
         case .left: "left"
         case .right: "right"
         }
-        let delay = try arguments.validatedInt("delay") ?? 0
-        for index in 0..<amount {
-            if let outcomeAutomation = self.context.automation as? any UIAutomationActionOutcomeProviding {
-                _ = try await outcomeAutomation.hotkeyWithOutcome(keys: key, holdDuration: 50)
-            } else {
-                try await self.context.automation.hotkey(keys: key, holdDuration: 50)
-            }
-            if delay > 0, index < amount - 1 {
-                try await Task.sleep(for: .milliseconds(delay))
-            }
+        // The press tool owns the key-sequence outcome contract: a refused or partial key stops the sequence and
+        // keeps its dispatch evidence. Page keys cannot be confirmed, so a dispatched key counts as done.
+        var pressArguments: [String: Value] = try [
+            "keys": .array([.string(key)]),
+            "count": .int(amount),
+            "delay": .int(arguments.validatedInt("delay") ?? 0),
+            "accept_dispatched": .bool(true),
+            "foreground": .bool(true),
+        ]
+        for name in ["app", "pid", "window_id", "window_title", "window_index"] {
+            if let value = arguments.getValue(for: name) { pressArguments[name] = value }
         }
-        return ToolResponse.text(
-            "Scrolled \(rawDirection) with \(amount) \(key) key press(es) in the foreground window.",
-            meta: .object([
-                "method": .string("keys"),
-                "key": .string(key),
-                "count": .int(amount),
-                "delivery_mode": .string("foreground"),
-            ]))
+        let response = try await PressTool(context: self.context)
+            .execute(arguments: ToolArguments(value: .object(pressArguments)))
+        var meta = response.meta?.objectValue ?? [:]
+        meta["method"] = .string("keys")
+        meta["key"] = .string(key)
+        return ToolResponse(content: response.content, isError: response.isError, meta: .object(meta))
     }
 
     // MARK: - Private Helpers

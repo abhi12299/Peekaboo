@@ -44,6 +44,42 @@ struct MCPScrollForegroundCoordsTests {
         #expect(automation.scrollRequests.isEmpty)
     }
 
+    /// Key scrolling keeps the press outcome contract: a refused key is an error and stops the sequence.
+    @Test
+    func `keys method stops and reports a refused key`() async throws {
+        let automation = StubAutomationService()
+        automation.uiAutomationOutcomeScript.append(.refused(reason: .permissionDenied), for: .hotkey)
+        let context = await MCPToolTestHelpers.makeContext(automation: automation)
+
+        let response = try await ScrollTool(context: context).execute(arguments: ToolArguments(raw: [
+            "direction": "down",
+            "amount": 3,
+            "method": "keys",
+            "foreground": true,
+        ]))
+
+        #expect(response.isError)
+        #expect(response.meta?.objectValue?["state"] == .string("refused"))
+        #expect(automation.uiAutomationOutcomeScript.callCount(for: .hotkey) == 1)
+    }
+
+    @Test
+    func `keys method refuses a negative delay`() async throws {
+        let automation = StubAutomationService()
+        let context = await MCPToolTestHelpers.makeContext(automation: automation)
+
+        let response = try await ScrollTool(context: context).execute(arguments: ToolArguments(raw: [
+            "direction": "down",
+            "amount": 2,
+            "method": "keys",
+            "foreground": true,
+            "delay": -5,
+        ]))
+
+        #expect(response.isError)
+        #expect(automation.uiAutomationOutcomeScript.callCount(for: .hotkey) == 0)
+    }
+
     @Test
     func `keys method requires foreground`() async throws {
         let automation = HotkeyCountingAutomation(accessibilityGranted: true)

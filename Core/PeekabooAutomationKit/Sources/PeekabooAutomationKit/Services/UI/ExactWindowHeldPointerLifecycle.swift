@@ -456,6 +456,11 @@ final class ExactWindowHeldPointerLifecycle {
                 .attributed(to: DesktopTargetIdentity(exactWindow: request.target).actionTargetReceipt)
         }
         let target = DesktopTargetIdentity(exactWindow: request.target)
+        // Background drags on remote canvases are refused above, so the local pacing applies.
+        let pacing = DragPacing.resolve(
+            holdMilliseconds: request.holdMilliseconds,
+            settleMilliseconds: request.settleMilliseconds,
+            isRemoteCanvas: false)
         let owner = try self.createOwner(boundTo: processIdentity)
         do {
             let started = try await self.begin(
@@ -465,7 +470,10 @@ final class ExactWindowHeldPointerLifecycle {
                     windowIdentity: request.target.identity,
                     windowBounds: request.target.bounds,
                     button: request.button,
-                    expiresAfterSeconds: Double(request.durationMilliseconds) / 1000 + 2),
+                    // The lease covers the hold and settle pauses as well as the path, plus a grace period.
+                    expiresAfterSeconds: Double(
+                        request.durationMilliseconds + pacing.holdMilliseconds + pacing.settleMilliseconds) /
+                        1000 + 2),
                 // Left drags need a key window (first-mouse refusal); right drags keep the plain
                 // route, matching background clicks.
                 usesFocusSession: request.button == .left,
@@ -473,11 +481,6 @@ final class ExactWindowHeldPointerLifecycle {
             let receipt = started.payload
             let termination: ExactWindowHeldPointerTermination
             do {
-                // Background drags on remote canvases are refused above, so the local pacing applies.
-                let pacing = DragPacing.resolve(
-                    holdMilliseconds: request.holdMilliseconds,
-                    settleMilliseconds: request.settleMilliseconds,
-                    isRemoteCanvas: false)
                 termination = try await withTaskCancellationHandler {
                     if pacing.holdMilliseconds > 0 {
                         try await self.dragSleeper(.milliseconds(pacing.holdMilliseconds))
