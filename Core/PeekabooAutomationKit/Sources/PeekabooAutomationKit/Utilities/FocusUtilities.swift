@@ -579,6 +579,105 @@ enum FocusSpaceTransitionSettle {
     }
 }
 
+/// One focus Space step: move or switch to the window's Space, then wait for macOS to finish a transition that was
+/// sent.
+@MainActor
+struct FocusSpaceStep {
+    struct Operations {
+        var moveToCurrentSpaceResult: @MainActor (CGWindowID, WindowMutationIdentity) throws
+            -> UIAutomationActionResult<Void>
+        var moveToCurrentSpace: @MainActor (CGWindowID) throws -> Void
+        var switchToWindowSpaceResult: @MainActor (CGWindowID, WindowMutationIdentity) async throws
+            -> UIAutomationActionResult<Void>
+        var windowSpaceIsActive: @MainActor (CGWindowID) -> Bool?
+        var switchToWindowSpace: @MainActor (CGWindowID) async throws -> Void
+
+        static func live(_ spaceService: SpaceManagementService) -> Self {
+            Self(
+                moveToCurrentSpaceResult: { windowID, identity in
+                    try spaceService.moveWindowToCurrentSpaceResult(windowID: windowID, expectedIdentity: identity)
+                },
+                moveToCurrentSpace: { windowID in
+                    try spaceService.moveWindowToCurrentSpace(windowID: windowID)
+                },
+                switchToWindowSpaceResult: { windowID, identity in
+                    try await spaceService.switchToWindowSpaceResult(windowID: windowID, expectedIdentity: identity)
+                },
+                windowSpaceIsActive: { windowID in
+                    spaceService.getSpacesForWindow(windowID: windowID).first?.isActive
+                },
+                switchToWindowSpace: { windowID in
+                    try await spaceService.switchToWindowSpace(windowID: windowID)
+                })
+        }
+    }
+
+    let operations: Operations
+    var settle: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+
+    func run(
+        windowID: CGWindowID,
+        bringToCurrentSpace: Bool,
+        expectedIdentity: WindowMutationIdentity?,
+        dispatchGuard: FocusDispatchGuard?,
+        onDispatch: ((FocusDispatchRecord) -> Void)?) async throws
+    {
+        var settleNeeded = true
+        switch FocusSpaceActionPlan.make(
+            bringToCurrentSpace: bringToCurrentSpace,
+            expectedIdentity: expectedIdentity)
+        {
+        case let .moveToCurrentSpace(.some(identity)):
+            try dispatchGuard?.validate(.spaceTransition)
+            let result = try self.operations.moveToCurrentSpaceResult(windowID, identity)
+            settleNeeded = FocusSpaceTransitionSettle.isNeeded(after: result.outcome)
+            try FocusDispatchAccounting.reportPinnedSpaceOutcome(
+                result,
+                expectedIdentity: identity,
+                requiredDeliveryMode: .background,
+                operation: "Exact-window move to current Space",
+                onDispatch: onDispatch)
+
+        case .moveToCurrentSpace(.none):
+            try dispatchGuard?.validate(.spaceTransition)
+            try FocusDispatchAccounting.submittingThrowing(
+                delivery: .init(mechanism: .nativeFramework, mode: .foreground),
+                onDispatch: onDispatch,
+                operation: { try self.operations.moveToCurrentSpace(windowID) })
+
+        case let .switchToWindowSpace(.some(identity)):
+            try dispatchGuard?.validate(.spaceTransition)
+            let result = try await self.operations.switchToWindowSpaceResult(windowID, identity)
+            settleNeeded = FocusSpaceTransitionSettle.isNeeded(after: result.outcome)
+            try FocusDispatchAccounting.reportPinnedSpaceOutcome(
+                result,
+                expectedIdentity: identity,
+                requiredDeliveryMode: .foreground,
+                operation: "Exact-window Space switch",
+                onDispatch: onDispatch)
+
+        case .switchToWindowSpace(.none):
+            let isActive = self.operations.windowSpaceIsActive(windowID)
+            settleNeeded = FocusSpaceTransitionSettle.isNeeded(windowSpaceWasActive: isActive)
+            if FocusDispatchAccounting.shouldAccountSpaceSwitch(isActive: isActive) {
+                try dispatchGuard?.validate(.spaceTransition)
+                try await FocusDispatchAccounting.submittingAsync(
+                    delivery: .init(mechanism: .nativeFramework, mode: .foreground),
+                    onDispatch: onDispatch,
+                    operation: { try await self.operations.switchToWindowSpace(windowID) })
+            } else {
+                try dispatchGuard?.validate(.spaceTransition)
+                try await self.operations.switchToWindowSpace(windowID)
+            }
+        }
+
+        // Give macOS time to complete the Space transition
+        if settleNeeded {
+            try await self.settle(FocusSpaceTransitionSettle.duration)
+        }
+    }
+}
+
 @MainActor
 public final class FocusManagementService {
     private let windowIdentityService = WindowIdentityService()
@@ -1065,63 +1164,12 @@ public final class FocusManagementService {
         dispatchGuard: FocusDispatchGuard?,
         onDispatch: ((FocusDispatchRecord) -> Void)?) async throws
     {
-        var settleNeeded = true
-        switch FocusSpaceActionPlan.make(
+        try await FocusSpaceStep(operations: .live(self.spaceService)).run(
+            windowID: windowID,
             bringToCurrentSpace: bringToCurrentSpace,
-            expectedIdentity: expectedIdentity)
-        {
-        case let .moveToCurrentSpace(.some(identity)):
-            try dispatchGuard?.validate(.spaceTransition)
-            let result = try self.spaceService.moveWindowToCurrentSpaceResult(
-                windowID: windowID,
-                expectedIdentity: identity)
-            settleNeeded = FocusSpaceTransitionSettle.isNeeded(after: result.outcome)
-            try FocusDispatchAccounting.reportPinnedSpaceOutcome(
-                result,
-                expectedIdentity: identity,
-                requiredDeliveryMode: .background,
-                operation: "Exact-window move to current Space",
-                onDispatch: onDispatch)
-
-        case .moveToCurrentSpace(.none):
-            try dispatchGuard?.validate(.spaceTransition)
-            try FocusDispatchAccounting.submittingThrowing(
-                delivery: .init(mechanism: .nativeFramework, mode: .foreground),
-                onDispatch: onDispatch,
-                operation: { try self.spaceService.moveWindowToCurrentSpace(windowID: windowID) })
-
-        case let .switchToWindowSpace(.some(identity)):
-            try dispatchGuard?.validate(.spaceTransition)
-            let result = try await self.spaceService.switchToWindowSpaceResult(
-                windowID: windowID,
-                expectedIdentity: identity)
-            settleNeeded = FocusSpaceTransitionSettle.isNeeded(after: result.outcome)
-            try FocusDispatchAccounting.reportPinnedSpaceOutcome(
-                result,
-                expectedIdentity: identity,
-                requiredDeliveryMode: .foreground,
-                operation: "Exact-window Space switch",
-                onDispatch: onDispatch)
-
-        case .switchToWindowSpace(.none):
-            let isActive = self.spaceService.getSpacesForWindow(windowID: windowID).first?.isActive
-            settleNeeded = FocusSpaceTransitionSettle.isNeeded(windowSpaceWasActive: isActive)
-            if FocusDispatchAccounting.shouldAccountSpaceSwitch(isActive: isActive) {
-                try dispatchGuard?.validate(.spaceTransition)
-                try await FocusDispatchAccounting.submittingAsync(
-                    delivery: .init(mechanism: .nativeFramework, mode: .foreground),
-                    onDispatch: onDispatch,
-                    operation: { try await self.spaceService.switchToWindowSpace(windowID: windowID) })
-            } else {
-                try dispatchGuard?.validate(.spaceTransition)
-                try await self.spaceService.switchToWindowSpace(windowID: windowID)
-            }
-        }
-
-        // Give macOS time to complete the Space transition
-        if settleNeeded {
-            try await Task.sleep(for: FocusSpaceTransitionSettle.duration)
-        }
+            expectedIdentity: expectedIdentity,
+            dispatchGuard: dispatchGuard,
+            onDispatch: onDispatch)
     }
 
     private func requireExpectedFocusIdentity(
