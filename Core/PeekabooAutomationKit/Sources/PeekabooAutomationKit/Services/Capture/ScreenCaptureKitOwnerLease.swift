@@ -269,18 +269,40 @@ public final class ScreenCaptureKitOwnerLease: Sendable {
         lockURL: URL,
         processStartIdentity: @escaping ProcessStartIdentityProvider) throws -> OwnerReceipt?
     {
-        let lockPath = lockURL.standardizedFileURL.path
-        return try self.registryLock.withLock {
+        switch try self.leaseHolder(
+            lockPath: lockURL.standardizedFileURL.path,
+            processStartIdentity: processStartIdentity)
+        {
+        case let .currentProcess(receipt), let .anotherProcess(receipt):
+            receipt
+        case .none:
+            nil
+        }
+    }
+
+    private enum LeaseHolder {
+        case currentProcess(OwnerReceipt)
+        case anotherProcess(OwnerReceipt)
+        case none
+    }
+
+    /// Reads who holds the lease in one registry-lock section, so a concurrent same-process claim cannot be
+    /// mistaken for another owner.
+    private static func leaseHolder(
+        lockPath: String,
+        processStartIdentity: @escaping ProcessStartIdentityProvider) throws -> LeaseHolder
+    {
+        try self.registryLock.withLock {
             if let held = self.heldDescriptorsByPath[lockPath], held.processIdentifier == getpid() {
                 try self.validateHeldDescriptor(held.descriptor, path: lockPath)
-                return held.receipt
+                return .currentProcess(held.receipt)
             }
 
             let descriptor = open(
                 lockPath,
                 O_RDONLY | O_CLOEXEC | self.closeOnForkOpenFlag | O_NOFOLLOW | O_NONBLOCK)
             if descriptor < 0, errno == ENOENT {
-                return nil
+                return .none
             }
             guard descriptor >= 0 else {
                 throw LeaseError.systemCall(operation: "open", path: lockPath, code: errno)
@@ -299,11 +321,11 @@ public final class ScreenCaptureKitOwnerLease: Sendable {
             guard fcntl(descriptor, F_GETLK, &lockQuery) == 0 else {
                 throw LeaseError.systemCall(operation: "probe", path: lockPath, code: errno)
             }
-            guard lockQuery.l_type != Int16(F_UNLCK) else { return nil }
-            return try self.readValidatedReceipt(
+            guard lockQuery.l_type != Int16(F_UNLCK) else { return .none }
+            return try .anotherProcess(self.readValidatedReceipt(
                 descriptor: descriptor,
                 path: lockPath,
-                processStartIdentity: processStartIdentity)
+                processStartIdentity: processStartIdentity))
         }
     }
 
@@ -390,19 +412,15 @@ public final class ScreenCaptureKitOwnerLease: Sendable {
 
     /// Makes exactly one nonblocking `flock` attempt. A live contender is reported immediately.
     public func claim() throws -> ClaimResult {
-        let currentProcessReceipt = try Self.currentProcessHeldReceipt(path: self.lockPath)
+        let holder = try Self.leaseHolder(lockPath: self.lockPath, processStartIdentity: self.processStartIdentity)
         // A live foreign owner refuses this process whatever the census finds. Refuse it before the census:
-        // the scan guards only a process about to enter ScreenCaptureKit, and it costs about 200 ms per
+        // the scan guards only a process about to enter ScreenCaptureKit, and it costs about 150 ms per
         // capture in every MCP server that is not the owner.
-        if currentProcessReceipt == nil,
-           let receipt = try Self.currentOwnerReceiptIfHeld(
-               lockURL: URL(fileURLWithPath: self.lockPath),
-               processStartIdentity: self.processStartIdentity)
-        {
+        if case let .anotherProcess(receipt) = holder {
             throw LeaseError.ownedByAnotherProcess(path: self.lockPath, receipt: receipt)
         }
         try self.validateNoUncoordinatedOwners()
-        if let receipt = currentProcessReceipt {
+        if case let .currentProcess(receipt) = holder {
             return .alreadyOwnedByCurrentProcess(receipt)
         }
         try self.registerProcessCapability()
@@ -501,16 +519,6 @@ public final class ScreenCaptureKitOwnerLease: Sendable {
             self.registeredUncoordinatedHostsBySocket.values.sorted {
                 $0.socketPath < $1.socketPath
             }
-        }
-    }
-
-    private static func currentProcessHeldReceipt(path: String) throws -> OwnerReceipt? {
-        try self.registryLock.withLock {
-            guard let held = self.heldDescriptorsByPath[path], held.processIdentifier == getpid() else {
-                return nil
-            }
-            try self.validateHeldDescriptor(held.descriptor, path: path)
-            return held.receipt
         }
     }
 

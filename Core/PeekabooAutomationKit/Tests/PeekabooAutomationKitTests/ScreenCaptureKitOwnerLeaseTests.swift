@@ -559,6 +559,11 @@ struct ScreenCaptureKitOwnerLeaseTests {
             codeSignatureHash: "child-signature"))
         try child.install(receipt: childReceipt)
         let scanCount = OwnerLeaseScanCounter()
+        // The census would report a conflict; the live foreign owner must refuse before it runs.
+        let conflict = ScreenCaptureKitOwnerLease.UncoordinatedProcess(
+            processIdentifier: 4242,
+            processStartIdentity: 9001,
+            executablePath: "/Applications/Peekaboo.app/Contents/MacOS/Peekaboo")
         let contender = ScreenCaptureKitOwnerLease(
             lockURL: fixture.lockURL,
             ownerIdentity: .init(
@@ -568,7 +573,7 @@ struct ScreenCaptureKitOwnerLeaseTests {
             processStartIdentity: SystemIdentityResolver.processStartIdentity,
             uncoordinatedProcesses: {
                 scanCount.increment()
-                return []
+                return [conflict]
             })
 
         #expect(throws: ScreenCaptureKitOwnerLease.LeaseError.ownedByAnotherProcess(
