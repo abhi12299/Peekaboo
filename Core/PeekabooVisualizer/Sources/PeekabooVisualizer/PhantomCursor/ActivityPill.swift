@@ -201,7 +201,8 @@ final class ActivityPillController {
 /// full-screen apps.
 ///
 /// It is a small piece of Liquid Glass (a tinted HUD material before macOS 26) with a face: two round eyes with
-/// brows that blink, glance about and look up when something new comes along. It drops in from the top with a
+/// brows that glance about and look up when something new comes along. The eyes never close. It drops in from the top
+/// with a
 /// springy, droplet-like stretch and a glint, morphs its width when the label changes, and shrinks up and away when
 /// it leaves. After a capture held it back it comes back with a short fade only. While the user's real pointer is
 /// near, it fades almost clear. With Reduce Motion, or before macOS 26, it only fades. Every animation is short and
@@ -270,11 +271,12 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
     private var generation = 0
     /// Until when the next appearance is a return after a capture held the pill back: a short fade, no entrance.
     private var quietReturnUntil: Date?
-    /// Runs 10 times a second only while the pill is up: the pointer check, and now and then a blink or a glance.
+    /// Runs 10 times a second only while the pill is up: the pointer check, and now and then a glance.
     private var ticker: Timer?
     private var ticks = 0
-    private var nextBlink = 0
     private var nextGlance = 0
+    /// The alpha the pointer fade is heading to; a fade starts only when this changes.
+    private var dodgeAlpha: CGFloat?
     private var face = PillFace.calm
     /// When a passing look (surprise, curiosity) goes back to calm.
     private var calmAt: Int?
@@ -328,8 +330,12 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
             self.eyes.addSublayer(eye.root)
         }
         self.glint.colors = [0, 0.42, 0].map { NSColor(white: 1, alpha: $0).cgColor }
-        self.glint.startPoint = CGPoint(x: 0, y: 0.2)
-        self.glint.endPoint = CGPoint(x: 1, y: 0.8)
+        // Clear at both ends, so it has no hard edge; a shear slants it.
+        self.glint.startPoint = CGPoint(x: 0, y: 0.5)
+        self.glint.endPoint = CGPoint(x: 1, y: 0.5)
+        var slant = CATransform3DIdentity
+        slant.m21 = -0.6
+        self.glint.transform = slant
         self.glint.opacity = 0
     }
 
@@ -381,12 +387,14 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
 
     func hide(animated: Bool) {
         let wasUp = self.panel.isVisible
+        // Up, not leaving: a pill already playing its exit does not make the next appearance a quiet return.
+        let wasShown = self.shownWidth != nil
         self.generation += 1
         self.shownWidth = nil
         self.stopTicking()
         guard animated, wasUp else {
             // A capture held the pill back: when it comes back right after, it fades in without the entrance.
-            if wasUp { self.quietReturnUntil = Date().addingTimeInterval(6) }
+            if wasUp, wasShown { self.quietReturnUntil = Date().addingTimeInterval(6) }
             self.stopAnimations()
             self.panel.orderOut(nil)
             return
@@ -420,7 +428,6 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         self.stopAnimations()
-        self.panel.alphaValue = 1
         self.text.contentsScale = screen.backingScaleFactor
         self.panel.setFrame(self.panelFrame(size: size, on: screen), display: false)
         self.container.frame = NSRect(origin: .zero, size: size)
@@ -428,15 +435,25 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         self.layoutContent(textWidth: textWidth)
         self.text.string = text
         CATransaction.commit()
+        // Starts at the pointer's alpha, so a pointer already near never sees it flash bright. A zero-length
+        // animator change also ends a pointer fade that may still be running.
+        let alpha = self.pointerAlpha()
+        self.dodgeAlpha = alpha
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            self.panel.animator().alphaValue = alpha
+        }
+        self.setFace(quiet || self.reduceMotion ? .calm : .surprised, animated: false, for: 7)
+        // The entrance is in place before the window is ordered in, so no first frame shows the pill at full size.
+        self.playEntrance(quiet: quiet)
         self.panel.orderFrontRegardless()
         self.startTicking()
-        self.setFace(quiet || self.reduceMotion ? .calm : .surprised, animated: false, for: 7)
-        self.playEntrance(quiet: quiet)
     }
 
     /// A pill that is up gets new text. Only a new width moves the glass; the same width leaves a running morph
     /// alone.
     private func update(text: String, textWidth: CGFloat, width: CGFloat, from target: CGFloat, screen: NSScreen) {
+        self.follow(screen)
         if self.face == .pleased { self.setFace(.calm, animated: true) }
         if self.text.string as? String != text {
             self.setFace(.curious(raised: Bool.random() ? .left : .right), animated: true, for: 12)
@@ -462,12 +479,29 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         self.glass.layer?.removeAllAnimations()
+        // The entrance springs scale about the container's old centre; a new size moves it, so they end now.
+        for key in ["in.s.x", "in.t.x", "in.s.y", "in.t.y"] {
+            self.container.layer?.removeAnimation(forKey: key)
+        }
         self.panel.setFrame(self.panelFrame(size: size, on: screen), display: false)
         self.container.frame = NSRect(origin: .zero, size: size)
         self.glass.frame = self.pillFrame(width: visual, in: size)
         CATransaction.commit()
         self.morph(to: width, in: size)
         self.lookUp()
+    }
+
+    /// Keeps a pill that is up on its screen when the screen layout changes: the panel moves to the menu-bar
+    /// screen's top centre (its size, and a running morph, stay as they are) and the text follows the backing scale.
+    private func follow(_ screen: NSScreen) {
+        let frame = self.panelFrame(size: self.panel.frame.size, on: screen)
+        if self.panel.frame != frame { self.panel.setFrame(frame, display: false) }
+        if self.text.contentsScale != screen.backingScaleFactor {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.text.contentsScale = screen.backingScaleFactor
+            CATransaction.commit()
+        }
     }
 
     // MARK: Layout
@@ -503,14 +537,16 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
             y: (Metrics.height - textHeight) / 2,
             width: textWidth,
             height: textHeight)
-        self.glint.frame = CGRect(x: -70, y: 0, width: 70, height: Metrics.height)
+        // Bounds and position, not frame: the glint has a shear transform.
+        self.glint.bounds = CGRect(x: 0, y: 0, width: 70, height: Metrics.height)
+        self.glint.position = CGPoint(x: -35, y: Metrics.height / 2)
     }
 
     /// The label changed width: the glass stretches or shrinks to it with a little overshoot.
     private func morph(to width: CGFloat, in size: CGSize) {
         let target = self.pillFrame(width: width, in: size)
         guard !self.reduceMotion else {
-            self.glass.frame = target
+            self.settle(at: width)
             return
         }
         let token = self.generation
@@ -522,13 +558,22 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         } completionHandler: { [weak self] in
             MainActor.assumeIsolated {
                 // Once the glass has its new width, the panel drops the room it kept for the wider one.
-                guard let self, self.generation == token, let screen = NSScreen.screens.first else { return }
-                let size = self.panelSize(forWidth: width)
-                self.panel.setFrame(self.panelFrame(size: size, on: screen), display: false)
-                self.container.frame = NSRect(origin: .zero, size: size)
-                self.glass.frame = self.pillFrame(width: width, in: size)
+                guard let self, self.generation == token else { return }
+                self.settle(at: width)
             }
         }
+    }
+
+    /// The glass takes `width` and the panel drops any room it kept for a wider pill.
+    private func settle(at width: CGFloat) {
+        guard let screen = NSScreen.screens.first else { return }
+        let size = self.panelSize(forWidth: width)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        self.panel.setFrame(self.panelFrame(size: size, on: screen), display: false)
+        self.container.frame = NSRect(origin: .zero, size: size)
+        self.glass.frame = self.pillFrame(width: width, in: size)
+        CATransaction.commit()
     }
 
     // MARK: Motion
@@ -587,7 +632,6 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
     private func startTicking() {
         guard self.ticker == nil else { return }
         self.ticks = 0
-        self.nextBlink = Int.random(in: 20...35)
         self.nextGlance = Int.random(in: 40...60)
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -608,10 +652,6 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         self.ticks += 1
         if let calmAt = self.calmAt, self.ticks >= calmAt { self.setFace(.calm, animated: true) }
         guard !self.reduceMotion, self.face != .pleased else { return }
-        if self.ticks >= self.nextBlink {
-            self.blink(twice: Int.random(in: 0..<4) == 0)
-            self.nextBlink = self.ticks + Int.random(in: 30...55)
-        }
         if self.ticks >= self.nextGlance, self.face == .calm {
             self.glance(toLeft: Bool.random())
             self.nextGlance = self.ticks + Int.random(in: 45...80)
@@ -620,13 +660,19 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
 
     /// Fades the pill while the user's real pointer is near, so it never hides what they look at or aim for.
     private func dodge() {
-        let pill = self.glass.frame.offsetBy(dx: self.panel.frame.minX, dy: self.panel.frame.minY)
-        let alpha = Self.alpha(pointer: NSEvent.mouseLocation, pill: pill)
-        guard abs(self.panel.alphaValue - alpha) > 0.01 else { return }
+        let alpha = self.pointerAlpha()
+        guard alpha != self.dodgeAlpha else { return }
+        self.dodgeAlpha = alpha
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.18
             self.panel.animator().alphaValue = alpha
         }
+    }
+
+    /// The alpha for where the real pointer is now, against the pill's laid-out place on screen.
+    private func pointerAlpha() -> CGFloat {
+        let pill = self.glass.frame.offsetBy(dx: self.panel.frame.minX, dy: self.panel.frame.minY)
+        return Self.alpha(pointer: NSEvent.mouseLocation, pill: pill)
     }
 
     /// Sets the face; a passing look goes back to calm after `ticks` ticks.
@@ -639,14 +685,6 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         self.leftEye.show(face)
         self.rightEye.show(face)
         CATransaction.commit()
-    }
-
-    /// The eyes shut to a small arc and open again; the brows dip with them.
-    private func blink(twice: Bool) {
-        for eye in [self.leftEye, self.rightEye] {
-            eye.blink(at: CACurrentMediaTime())
-            if twice { eye.blink(at: CACurrentMediaTime() + 0.3) }
-        }
     }
 
     /// The eyes look to one side for a moment, with the brow on that side raised: curious.
@@ -701,7 +739,7 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
 }
 
 /// The pill's look. Calm while it works; surprised as it appears; curious (one brow up) when something new comes
-/// along or it glances aside; pleased (eyes closed in happy arcs) once the work is done.
+/// along or it glances aside; pleased (brows lifted and soft) once the work is done. The eyes stay open in every face.
 enum PillFace: Equatable {
     case calm
     case surprised
@@ -709,8 +747,8 @@ enum PillFace: Equatable {
     case pleased
 }
 
-/// One of the pill's eyes: a white eye with a big pupil and a catch light, a brow whose shape carries the
-/// expression, a shut lid (a small arc) for blinks, and happy arcs for the pleased face. Short, one-shot animations.
+/// One of the pill's eyes: a white eye with a big pupil and a catch light, and a brow whose shape carries the
+/// expression. The eye never closes. Short, one-shot animations.
 @MainActor
 final class PillEye {
     enum Side { case left, right }
@@ -730,16 +768,14 @@ final class PillEye {
 
     let side: Side
     let root = CALayer()
-    /// The open eye (white, pupil, catch light); a blink squeezes it shut.
+    /// The eye: white, pupil and catch light.
     let open = CALayer()
     /// Pupil and catch light, which glance together.
     let iris = CALayer()
-    let lid = CAShapeLayer()
-    let happy = CAShapeLayer()
     let brow = CAShapeLayer()
 
     var animatedLayers: [CALayer?] {
-        [self.open, self.iris, self.lid, self.happy, self.brow]
+        [self.open, self.iris, self.brow]
     }
 
     init(side: Side) {
@@ -753,7 +789,9 @@ final class PillEye {
         ball.fillColor = white
         self.iris.frame = bounds
         let pupilSize: CGFloat = 4.6
-        let pupilRect = CGRect(x: (size - pupilSize) / 2, y: size * 0.2, width: pupilSize, height: pupilSize)
+        // Centred, a touch low: white shows all round, so the eye reads as a whole circle, not one cut off below.
+        let pupilY = (size - pupilSize) / 2 - 0.5
+        let pupilRect = CGRect(x: (size - pupilSize) / 2, y: pupilY, width: pupilSize, height: pupilSize)
         let pupil = CAShapeLayer()
         pupil.path = CGPath(ellipseIn: pupilRect, transform: nil)
         pupil.fillColor = NSColor(srgbRed: 0.09, green: 0.1, blue: 0.16, alpha: 1).cgColor
@@ -767,42 +805,18 @@ final class PillEye {
         self.open.addSublayer(ball)
         self.open.addSublayer(self.iris)
 
-        // A shut eye: the lower half of a circle (y grows upward here).
-        let shut = CGMutablePath()
-        shut.addArc(
-            center: CGPoint(x: size / 2, y: size * 0.6),
-            radius: size * 0.42,
-            startAngle: .pi,
-            endAngle: 2 * .pi,
-            clockwise: false)
-        self.lid.path = shut
-        self.lid.opacity = 0
-        // A happy, closed eye: the upper half of a circle, like ^.
-        let smile = CGMutablePath()
-        smile.addArc(
-            center: CGPoint(x: size / 2, y: size * 0.32),
-            radius: size * 0.4,
-            startAngle: 0,
-            endAngle: .pi,
-            clockwise: false)
-        self.happy.path = smile
-        self.happy.opacity = 0
-        for (stroke, width) in [(self.lid, 1.6), (self.happy, 1.8), (self.brow, 1.7)] {
-            stroke.strokeColor = white
-            stroke.fillColor = nil
-            stroke.lineWidth = width
-            stroke.lineCap = .round
-        }
+        self.brow.strokeColor = white
+        self.brow.fillColor = nil
+        self.brow.lineWidth = 1.7
+        self.brow.lineCap = .round
         self.brow.frame = bounds
         self.brow.path = self.browPath(Self.calm)
 
         self.root.addSublayer(self.open)
-        self.root.addSublayer(self.lid)
-        self.root.addSublayer(self.happy)
         self.root.addSublayer(self.brow)
     }
 
-    /// Shows a face; inside an animating transaction the brow reshapes and the eyes cross-fade.
+    /// Shows a face; inside an animating transaction the brow reshapes.
     func show(_ face: PillFace) {
         let brow: Brow = switch face {
         case .calm: Self.calm
@@ -811,8 +825,6 @@ final class PillEye {
         case .pleased: Self.pleased
         }
         self.brow.path = self.browPath(brow)
-        self.open.opacity = face == .pleased ? 0 : 1
-        self.happy.opacity = face == .pleased ? 1 : 0
     }
 
     /// The brow's stroke from its outer to its inner end (the inner end faces the other eye).
@@ -826,23 +838,6 @@ final class PillEye {
             to: CGPoint(x: innerX, y: brow.inner),
             control: CGPoint(x: size / 2, y: max(brow.outer, brow.inner) + brow.arch))
         return path
-    }
-
-    func blink(at time: CFTimeInterval) {
-        let times: [NSNumber] = [0, 0.35, 0.6, 1]
-        func step(_ keyPath: String, _ values: [Double]) -> CAKeyframeAnimation {
-            let animation = CAKeyframeAnimation(keyPath: keyPath)
-            animation.values = values
-            animation.keyTimes = times
-            animation.beginTime = time
-            animation.duration = 0.22
-            return animation
-        }
-        let key = "blink.\(time)"
-        self.open.add(step("transform.scale.y", [1, 0.12, 0.12, 1]), forKey: key + ".squeeze")
-        self.open.add(step("opacity", [1, 0, 0, 1]), forKey: key + ".open")
-        self.lid.add(step("opacity", [0, 1, 1, 0]), forKey: key + ".lid")
-        self.brow.add(step("transform.translation.y", [0, -0.8, -0.8, 0]), forKey: key + ".brow")
     }
 
     func glance(by offset: Double) {

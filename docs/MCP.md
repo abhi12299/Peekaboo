@@ -173,8 +173,8 @@ Activity indicator:
 
 - While `peekaboo mcp` runs a tool that reads or drives the desktop (see, image, capture, click, type, press,
   paste, scroll, drag, ...), a small "Peekaboo is active · <app>" pill shows at the top centre of the main screen.
-  It is a piece of Liquid Glass (a dark HUD material before macOS 26) with a small face: round eyes with brows
-  that blink shut (a small arc), glance about and look up when the label changes. It drops in on a spring,
+  It is a piece of Liquid Glass (a dark HUD material before macOS 26) with a small face: round eyes that never
+  close, with brows that show its mood; it glances about and looks up when the label changes. It drops in on a spring,
   changes width smoothly when the label changes, and shrinks up and away when it leaves; after a capture held it
   back it returns with a short fade. With Reduce Motion, or before macOS 26, it only fades. While your real pointer is on it or within
   40 pt of it, it fades to almost clear, so it never hides what you look at. The animations and the pointer check
