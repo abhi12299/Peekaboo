@@ -624,6 +624,37 @@ extension DesktopObservationServiceTests {
         XCTAssertEqual(result.elements?.metadata.truncationInfo?.incompleteAccessibilityRead, true)
     }
 
+    /// A remote desktop window has no text but OCR, and fast OCR misreads small console fonts
+    /// (`type .ssh\id-ed25519.pub` came back as `.5shlld-ed2S519.pub`), so those windows use accurate OCR.
+    func testRemoteDesktopWindowsUseAccurateOCR() async throws {
+        let app = ServiceApplicationInfo(
+            processIdentifier: 123,
+            bundleIdentifier: "com.microsoft.rdc.macos",
+            name: "Windows App",
+            windowCount: 1)
+        let window = Self.window(id: 79, title: "VDI", bounds: CGRect(x: 10, y: 20, width: 200, height: 100))
+        let ocr = RecordingOCRRecognizer(result: OCRTextResult(observations: [], imageSize: CGSize(
+            width: 200,
+            height: 100)))
+        let service = DesktopObservationService(
+            screenCapture: RecordingScreenCaptureService(result: Self.captureResult(app: app, window: window)),
+            automation: RecordingUIAutomationService(elements: DetectedElements(buttons: [
+                DetectedElement(
+                    id: "B1",
+                    type: .button,
+                    label: "close",
+                    bounds: CGRect(x: 14, y: 24, width: 12, height: 12)),
+            ])),
+            applications: RecordingApplicationService(applications: [app], windows: [window]),
+            ocrRecognizer: ocr)
+
+        _ = try await service.observe(DesktopObservationRequest(
+            target: .app(identifier: "Windows App", window: .automatic),
+            detection: DesktopDetectionOptions(mode: .accessibilityAndOCR)))
+
+        XCTAssertEqual(ocr.qualities, [.accurate])
+    }
+
     func testObservationWithAccessibilityAndOCRMergesStaticTextElements() async throws {
         let app = Self.app()
         let window = Self.window(id: 78, title: "OCR", bounds: CGRect(x: 10, y: 20, width: 200, height: 100))

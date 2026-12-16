@@ -62,6 +62,10 @@ extension DesktopObservationService {
             do {
                 let recognizer = self.ocrRecognizer
                 let imageData = capture.imageData
+                // Fast recognition misreads small console fonts. Remote desktop windows have no text but OCR,
+                // so they pay for accurate recognition; other apps keep the fast default.
+                let quality: OCRRecognitionQuality = RemoteCanvasApplications.contains(
+                    bundleIdentifier: capture.metadata.applicationInfo?.bundleIdentifier) ? .accurate : .fast
                 return try await OCRExecutionRunner.runAsync(seconds: timeout) {
                     if !semanticRegions.isEmpty {
                         return try await recognizer.recognizeText(
@@ -72,7 +76,7 @@ extension DesktopObservationService {
                     return try await recognizer.recognizeText(
                         in: imageData,
                         timeoutSeconds: timeout,
-                        quality: .fast)
+                        quality: quality)
                 }
             } catch let CaptureError.detectionTimedOut(seconds) {
                 return OCRTextResult.incomplete(
