@@ -31,12 +31,23 @@ struct MCPRegionArgumentError: Swift.Error, LocalizedError {
 /// Captures small screen regions for cheap visible-change checks and OCR. Never sends input.
 @MainActor
 struct MCPScreenRegionProbe {
+    /// Test seam: replaces the system OCR for one task.
+    @TaskLocal static var ocrRecognizer: (any OCRRecognizing)?
+
     let screenCapture: any ScreenCaptureServiceProtocol
     /// Time for the receiver to redraw after an action, before the "after" capture.
     var settle: Duration = .milliseconds(250)
 
     func capture(_ rect: CGRect) async throws -> Data {
         try await self.screenCapture.captureArea(rect, visualizerMode: .none, scale: .native).imageData
+    }
+
+    /// OCR text of the region, lines joined by newlines.
+    func text(_ rect: CGRect) async throws -> String {
+        let data = try await self.capture(rect)
+        let recognizer = Self.ocrRecognizer ?? OCRService()
+        let result = try await recognizer.recognizeText(in: data, timeoutSeconds: OCRService.defaultTimeoutSeconds)
+        return result.observations.map(\.text).joined(separator: "\n")
     }
 
     func fingerprint(_ rect: CGRect) async throws -> PixelFingerprint {

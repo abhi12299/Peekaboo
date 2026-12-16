@@ -21,6 +21,8 @@ enum VerifyStatePredicateContract {
         {"kind":"element_value","selector":{"identifier":"basic-text-field"},"expected_value":"Ready"}
         {"kind":"element_enabled","selector":{"label":"Save"},"expected":true}
         {"kind":"element_selected","selector":{"role":"AXCheckBox"},"expected":true}
+        {"kind":"region_text","roi":{"x":10,"y":400,"width":600,"height":40},"text":"Done"}
+        {"kind":"region_stable","roi":{"x":0,"y":0,"width":800,"height":600}}
         Selectors accept one or more exact identifier, label, or role fields.
         """
 

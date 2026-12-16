@@ -26,7 +26,8 @@ struct VerifyStateToolTests {
             return
         }
 
-        #expect(variants.count == 6)
+        // Six accessibility predicates plus region_text and region_stable.
+        #expect(variants.count == 8)
         #expect(variants.allSatisfy { variant in
             guard case let .object(variantSchema) = variant,
                   case let .string(type)? = variantSchema["type"]
@@ -35,6 +36,7 @@ struct VerifyStateToolTests {
         })
         #expect(description.contains(#"{"kind":"window_exists","expected":true}"#))
         #expect(description.contains(#"{"kind":"element_value""#))
+        #expect(description.contains(#"{"kind":"region_text""#))
     }
 
     @Test
@@ -1182,7 +1184,7 @@ extension VerifyStateToolTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func `Cancellation returns while noncooperative enumeration remains pending`() async throws {
+    func `Cancellation returns while noncooperative enumeration remains pending`() async {
         let fixture = VerifyStateFixture()
         let gate = NoncooperativeWorkGate()
         let slowApplications = VerifyStateApplicationService(

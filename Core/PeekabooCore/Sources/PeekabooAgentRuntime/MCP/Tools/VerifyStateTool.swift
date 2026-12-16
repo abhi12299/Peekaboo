@@ -22,6 +22,10 @@ public struct VerifyStateTool: MCPTool {
         satisfied samples by default, and never focuses, clicks, types, or replays an action.
         The hard timeout is 10 seconds. Results are `satisfied`, `unsatisfied`, or `unknown`;
         truncated, stale, ambiguous, process-generation-changed, or owner-mismatched observations are `unknown`.
+        For pixel-only windows (remote desktops) use region_text (OCR of a region contains text or matches a
+        pattern) or region_stable (the region's pixels stop changing for stable_samples captures). They need
+        window_id; roi is in window points from the window's top-left (the image pixels of a 1x window capture);
+        they poll every 250 ms for up to 120 s and cannot be mixed with accessibility predicates.
         Predicates are structured JSON objects, never prose strings or AX expressions. For example:
         {"kind":"element_value","selector":{"identifier":"basic-text-field"},"expected_value":"Ready"}
         """
@@ -51,9 +55,9 @@ public struct VerifyStateTool: MCPTool {
                     minItems: 1,
                     maxItems: 8),
                 "timeout_ms": SchemaBuilder.integer(
-                    description: "Polling timeout in milliseconds; hard-capped at 10000.",
+                    description: "Polling timeout in milliseconds; capped at 10000, or 120000 for region predicates.",
                     minimum: 100,
-                    maximum: 10000,
+                    maximum: 120_000,
                     default: VerifyStateRequest.defaultTimeoutMilliseconds),
                 "stable_samples": SchemaBuilder.integer(
                     description: "Consecutive identical satisfied samples required.",
@@ -86,6 +90,9 @@ public struct VerifyStateTool: MCPTool {
     @MainActor
     public func execute(arguments: ToolArguments) async throws -> ToolResponse {
         do {
+            if let regionRequest = try VerifyRegionRequest.parse(arguments: arguments) {
+                return try await self.verifyRegions(regionRequest)
+            }
             let request = try VerifyStateRequest(arguments: arguments)
             return try await self.verify(request)
         } catch let error as VerifyStateInputError {
@@ -161,6 +168,20 @@ public struct VerifyStateTool: MCPTool {
                     "expected": SchemaBuilder.boolean(),
                 ],
                 required: ["kind", "selector", "expected"]),
+            SchemaBuilder.object(
+                properties: [
+                    "kind": SchemaBuilder.string(enum: ["region_text"]),
+                    "roi": self.boundsSchema,
+                    "text": SchemaBuilder.string(description: "Substring the region's OCR text must contain."),
+                    "pattern": SchemaBuilder.string(description: "Regular expression the OCR text must match."),
+                ],
+                required: ["kind", "roi"]),
+            SchemaBuilder.object(
+                properties: [
+                    "kind": SchemaBuilder.string(enum: ["region_stable"]),
+                    "roi": self.boundsSchema,
+                ],
+                required: ["kind", "roi"]),
         ], description: VerifyStatePredicateContract.schemaDescription)
     }
 }
