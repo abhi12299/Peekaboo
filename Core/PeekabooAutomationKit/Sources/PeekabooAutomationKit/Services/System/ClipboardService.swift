@@ -272,6 +272,10 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
 {
     private let pasteboard: NSPasteboard
     private let sizeLimit: Int
+    /// Test seams: how a slot's readback is compared, and a hook after a restore writes the clipboard.
+    var slotReadbackMatches: ([[ClipboardRepresentation]], [[ClipboardRepresentation]]) -> Bool =
+        ClipboardService.containsAllItems
+    var afterRestoreWrite: (() -> Void)?
     private let readAccessStatusReader: @MainActor (NSPasteboard) -> ClipboardReadAccessStatus
 
     public convenience init(
@@ -611,15 +615,26 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
             // Nothing to save; keep whatever the slot already holds.
             throw ClipboardServiceError.empty
         }
+        // Restore refuses a slot over the size limit, so a save that restore could not undo fails here, before
+        // the slot is touched.
+        let totalSize = items.flatMap(\.self).reduce(0) { $0 + $1.data.count }
+        guard totalSize <= self.sizeLimit else {
+            throw ClipboardServiceError.sizeExceeded(current: totalSize, limit: self.sizeLimit)
+        }
         let objects = try Self.pasteboardItems(from: items)
         let slotPasteboard = NSPasteboard(name: self.slotPasteboardName(for: trimmedSlot))
+        let previous = self.capture(from: slotPasteboard).items
         slotPasteboard.clearContents()
-        guard slotPasteboard.writeObjects(objects) else {
-            throw ClipboardServiceError.writeFailed("Unable to save clipboard items to slot \(trimmedSlot)")
-        }
-        let saved = self.capture(from: slotPasteboard).items
-        guard Self.sameItems(saved, items) else {
-            throw ClipboardServiceError.writeFailed("Slot \(trimmedSlot) did not read back what was saved")
+        let written = slotPasteboard.writeObjects(objects)
+        let saved = written ? self.capture(from: slotPasteboard).items : []
+        guard written, self.slotReadbackMatches(saved, items) else {
+            // Put the previous backup back, so a failed save never costs the user the slot they had.
+            slotPasteboard.clearContents()
+            if let previousObjects = try? Self.pasteboardItems(from: previous), !previousObjects.isEmpty {
+                _ = slotPasteboard.writeObjects(previousObjects)
+            }
+            throw ClipboardServiceError.writeFailed(
+                "Slot \(trimmedSlot) did not read back what was saved; its previous contents were kept")
         }
         var types: [String] = []
         for representation in saved.flatMap(\.self) where !types.contains(representation.utiIdentifier) {
@@ -633,9 +648,14 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
             unreadableTypes: capture.unreadableTypes)
     }
 
-    private static func sameItems(_ lhs: [[ClipboardRepresentation]], _ rhs: [[ClipboardRepresentation]]) -> Bool {
+    /// Every saved representation reads back with the same data. AppKit may add companion types (plain text
+    /// next to rich text), so extra types on the slot are fine.
+    nonisolated static func containsAllItems(
+        _ lhs: [[ClipboardRepresentation]],
+        _ rhs: [[ClipboardRepresentation]]) -> Bool
+    {
         lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { left, right in
-            left.count == right.count && right.allSatisfy { expected in
+            right.allSatisfy { expected in
                 left.contains { $0.utiIdentifier == expected.utiIdentifier && $0.data == expected.data }
             }
         }
@@ -689,6 +709,7 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
         }
 
         let slotPasteboard = NSPasteboard(name: self.slotPasteboardName(for: trimmedSlot))
+        let slotGeneration = slotPasteboard.changeCount
         // Slot boards are named, not General; native clipboard read admission is not required.
         let items = self.snapshotItems(from: slotPasteboard)
         guard !items.isEmpty else { throw ClipboardServiceError.slotNotFound(trimmedSlot) }
@@ -703,8 +724,16 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
         guard self.pasteboard.writeObjects(objects) else {
             throw ClipboardServiceError.writeFailed("Unable to restore saved clipboard items")
         }
+        self.afterRestoreWrite?()
         if clearAfter {
-            slotPasteboard.clearContents()
+            // Clear only when the clipboard now holds the slot's contents and nobody saved to the slot since it
+            // was read; otherwise keep the backup.
+            if slotPasteboard.changeCount == slotGeneration, self.matches(items: restoredItems) {
+                slotPasteboard.clearContents()
+            } else {
+                throw ClipboardServiceError.writeFailed(
+                    "The clipboard was restored but could not be confirmed, so slot \(trimmedSlot) was kept.")
+            }
         }
         return Self.writeResult(for: ClipboardWriteRequest(representations: items[0]))
     }
@@ -746,6 +775,8 @@ public final class ClipboardService: ClipboardServiceActionResultProviding, Clip
         if !items.isEmpty {
             return ClipboardCapture(items: items, unreadableTypes: unreadable)
         }
+        // The item-level read found nothing; report only what the board-level read below cannot read either.
+        unreadable.removeAll()
         let representations = (pasteboard.types ?? []).compactMap { type -> ClipboardRepresentation? in
             guard let data = pasteboard.data(forType: type) else {
                 note(type)

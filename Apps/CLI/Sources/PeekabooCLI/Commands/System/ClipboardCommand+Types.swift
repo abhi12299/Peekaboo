@@ -8,6 +8,12 @@ struct ClipboardCommandResult: Codable {
     let textPreview: String?
     let dataBase64: String?
     let verification: ClipboardVerifyResult?
+    /// Save only: what the slot holds, and the types that could not be read and were not saved.
+    var itemCount: Int?
+    var types: [String]?
+    var byteCount: Int?
+    var unreadableTypes: [String]?
+    var partial: Bool?
 }
 
 struct ClipboardVerifyResult: Codable {

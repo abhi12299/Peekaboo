@@ -249,12 +249,15 @@ extension ClipboardCommand {
             self.runtime = runtime
             try self.withClipboardErrorHandling {
                 let slotName = self.slot ?? "0"
-                if self.allowPrompt {
+                var report: ClipboardSlotSaveReport?
+                if let reporting = self.services.clipboard as? any ClipboardSlotReporting {
+                    report = try reporting.saveReport(slot: slotName, allowPrompt: self.allowPrompt)
+                } else if self.allowPrompt {
                     try clipboardReadAccessProvider(self.services.clipboard).save(slot: slotName, allowPrompt: true)
                 } else {
                     try self.services.clipboard.save(slot: slotName)
                 }
-                let payload = ClipboardCommandResult(
+                var payload = ClipboardCommandResult(
                     action: "save",
                     uti: nil,
                     size: nil,
@@ -265,8 +268,29 @@ extension ClipboardCommand {
                     dataBase64: nil,
                     verification: nil
                 )
+                if let report {
+                    payload.itemCount = report.itemCount
+                    payload.types = report.types
+                    payload.byteCount = report.byteCount
+                    payload.unreadableTypes = report.unreadableTypes
+                    payload.partial = !report.unreadableTypes.isEmpty
+                }
                 self.output(payload) {
-                    print("💾 Saved clipboard to slot \"\(slotName)\"")
+                    guard let report else {
+                        print("💾 Saved clipboard to slot \"\(slotName)\"")
+                        return
+                    }
+                    let partial = !report.unreadableTypes.isEmpty
+                    print(
+                        "💾 \(partial ? "Partly saved" : "Saved") \(report.itemCount) item(s) to slot " +
+                            "\"\(report.slot)\" (\(report.types.joined(separator: ", ")); \(report.byteCount) bytes)"
+                    )
+                    if partial {
+                        print(
+                            "⚠️  Not saved, because they could not be read: " +
+                                report.unreadableTypes.joined(separator: ", ")
+                        )
+                    }
                 }
             }
         }
@@ -320,12 +344,12 @@ extension ClipboardCommand {
 extension ClipboardCommand.StatusSubcommand: AsyncRuntimeCommand, ErrorHandlingCommand, OutputFormattable {}
 extension ClipboardCommand.GetSubcommand: AsyncRuntimeCommand, ErrorHandlingCommand, OutputFormattable {}
 extension ClipboardCommand.SetSubcommand: ActionOutputFormattable, AsyncRuntimeCommand, ErrorHandlingCommand,
-OutputFormattable {}
+                                          OutputFormattable {}
 extension ClipboardCommand.ClearSubcommand: ActionOutputFormattable, AsyncRuntimeCommand, ErrorHandlingCommand,
-OutputFormattable {}
+                                            OutputFormattable {}
 extension ClipboardCommand.SaveSubcommand: AsyncRuntimeCommand, ErrorHandlingCommand, OutputFormattable {}
 extension ClipboardCommand.RestoreSubcommand: ActionOutputFormattable, AsyncRuntimeCommand, ErrorHandlingCommand,
-OutputFormattable {}
+                                              OutputFormattable {}
 
 @MainActor
 extension ClipboardCommand.StatusSubcommand: CommanderBindableCommand {

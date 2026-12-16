@@ -291,6 +291,54 @@ struct ClipboardCommandTests {
 }
 
 @MainActor
+extension ClipboardCommandTests {
+    /// `clipboard save` prints what it stored, and says "Partly saved" when some types could not be read.
+    @Test
+    func `Clipboard save reports what it stored`() async throws {
+        let clipboard = ReportingClipboardService()
+        let services = TestServicesFactory.makePeekabooServices(clipboard: clipboard)
+
+        let text = try await InProcessCommandRunner.run(["clipboard", "save", "--slot", "vdi"], services: services)
+        try text.validateExitStatus(allowedExitCodes: [0], arguments: ["clipboard", "save"])
+        #expect(text.stdout.contains("Partly saved 1 item(s) to slot \"vdi\""))
+        #expect(text.stdout.contains("com.example.remote.payload"))
+
+        let json = try await InProcessCommandRunner.run(
+            ["clipboard", "save", "--slot", "vdi", "--json"],
+            services: services
+        )
+        #expect(json.stdout.contains("\"itemCount\""))
+        #expect(json.stdout.contains("\"unreadableTypes\""))
+    }
+}
+
+@MainActor
+private final class ReportingClipboardService: ClipboardSlotReporting {
+    func get(prefer _: UTType?) throws -> ClipboardReadResult? { nil }
+    func set(_: ClipboardWriteRequest) throws -> ClipboardReadResult {
+        throw ClipboardServiceError.writeFailed("unused")
+    }
+
+    func clear() {}
+    func save(slot _: String) throws {}
+    func restore(slot: String) throws -> ClipboardReadResult { throw ClipboardServiceError.slotNotFound(slot) }
+
+    func saveReport(slot: String, allowPrompt _: Bool) throws -> ClipboardSlotSaveReport {
+        ClipboardSlotSaveReport(
+            slot: slot,
+            itemCount: 1,
+            types: ["public.utf8-plain-text"],
+            byteCount: 6,
+            unreadableTypes: ["com.example.remote.payload"]
+        )
+    }
+
+    func restoreActionResult(slot: String, clearAfter _: Bool) throws -> DesktopActionResult<ClipboardReadResult> {
+        throw ClipboardServiceError.slotNotFound(slot)
+    }
+}
+
+@MainActor
 private final class ClipboardOutcomeService: ClipboardServiceActionResultProviding {
     var current: ClipboardReadResult?
     var slots: [String: ClipboardReadResult] = [:]

@@ -141,6 +141,109 @@ final class SilentPasteboardDataProvider: NSObject, NSPasteboardItemDataProvider
 }
 
 @MainActor
+extension ClipboardSlotSafetyTests {
+    /// AppKit adds plain-text companions when rich text is written to a board, so the slot reads back more types
+    /// than were saved. That is still a good save.
+    @Test
+    func `rich text that reads back with added companion types still saves`() throws {
+        try withOwnedClipboardBoards { board, slot in
+            let service = ClipboardService(pasteboard: board)
+            let rtf = try NSAttributedString(string: "styled").data(
+                from: NSRange(location: 0, length: 6),
+                documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+            board.clearContents()
+            let item = NSPasteboardItem()
+            #expect(item.setData(rtf, forType: .rtf))
+            #expect(board.writeObjects([item]))
+
+            let report = try service.saveReport(slot: "proof")
+
+            #expect(report.types.contains(NSPasteboard.PasteboardType.rtf.rawValue))
+            #expect(slot.data(forType: .rtf) == rtf)
+        }
+    }
+}
+
+extension ClipboardSlotSafetyTests {
+    @Test
+    func `a save that does not read back keeps the previous slot`() throws {
+        try withOwnedClipboardBoards { board, slot in
+            let service = ClipboardService(pasteboard: board)
+            _ = try service.set(ClipboardPayloadBuilder.textRequest(text: "previous"))
+            try service.save(slot: "proof")
+            _ = try service.set(ClipboardPayloadBuilder.textRequest(text: "new"))
+            service.slotReadbackMatches = { _, _ in false }
+
+            #expect(throws: ClipboardServiceError.self) {
+                try service.save(slot: "proof")
+            }
+
+            #expect(slot.string(forType: .string) == "previous")
+        }
+    }
+
+    /// Restore refuses a slot over the size limit, so save must refuse it too, before touching the slot;
+    /// otherwise a save reports success whose restore then fails.
+    @Test
+    func `a save over the size limit fails and keeps the previous slot`() throws {
+        try withOwnedClipboardBoards { board, slot in
+            let service = ClipboardService(pasteboard: board, sizeLimit: 8)
+            board.clearContents()
+            board.setString("small", forType: .string)
+            try service.save(slot: "proof")
+            board.clearContents()
+            board.setString("a screenshot-sized clipboard", forType: .string)
+
+            #expect {
+                try service.save(slot: "proof")
+            } throws: { error in
+                guard case ClipboardServiceError.sizeExceeded = error else { return false }
+                return true
+            }
+
+            #expect(slot.string(forType: .string) == "small")
+        }
+    }
+
+    @Test
+    func `clear after keeps the slot when the restore cannot be confirmed`() throws {
+        try withOwnedClipboardBoards { board, slot in
+            let service = ClipboardService(pasteboard: board)
+            _ = try service.set(ClipboardPayloadBuilder.textRequest(text: "saved"))
+            try service.save(slot: "proof")
+            service.afterRestoreWrite = {
+                board.clearContents()
+                board.setString("someone else", forType: .string)
+            }
+
+            #expect(throws: ClipboardServiceError.self) {
+                _ = try service.restore(slot: "proof", clearAfter: true)
+            }
+
+            #expect(slot.string(forType: .string) == "saved")
+        }
+    }
+
+    @Test
+    func `clear after keeps a slot that was saved again during the restore`() throws {
+        try withOwnedClipboardBoards { board, slot in
+            let service = ClipboardService(pasteboard: board)
+            _ = try service.set(ClipboardPayloadBuilder.textRequest(text: "saved"))
+            try service.save(slot: "proof")
+            service.afterRestoreWrite = {
+                slot.clearContents()
+                slot.setString("newer backup", forType: .string)
+            }
+
+            #expect(throws: ClipboardServiceError.self) {
+                _ = try service.restore(slot: "proof", clearAfter: true)
+            }
+
+            #expect(slot.string(forType: .string) == "newer backup")
+        }
+    }
+}
+
 func withOwnedClipboardBoards(
     slotName: String = "proof",
     _ operation: (NSPasteboard, NSPasteboard) throws -> Void) throws

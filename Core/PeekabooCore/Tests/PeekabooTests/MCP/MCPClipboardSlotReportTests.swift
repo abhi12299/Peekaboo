@@ -65,6 +65,35 @@ struct MCPClipboardSlotReportTests {
     }
 }
 
+extension MCPClipboardSlotReportTests {
+    /// A partial save can keep a minor type and lose the real content, so it must not read as "Saved".
+    @Test
+    func `a partial save says partly saved`() async throws {
+        try await withMCPClipboardBoard { board, _, tool in
+            let provider = NeverProvidingPasteboardData()
+            let item = NSPasteboardItem()
+            #expect(item.setString("marker", forType: .string))
+            #expect(item.setDataProvider(provider, forTypes: [.init("com.example.remote.payload")]))
+            board.clearContents()
+            #expect(board.writeObjects([item]))
+
+            let response = try await tool.execute(arguments: ToolArguments(raw: ["action": "save", "slot": "vdi"]))
+
+            let text = response.content.compactMap { content -> String? in
+                if case let .text(text, _, _) = content { return text }
+                return nil
+            }.joined()
+            #expect(text.hasPrefix("Partly saved"))
+            #expect(response.meta?.objectValue?["partial"] == .bool(true))
+            withExtendedLifetime(provider) {}
+        }
+    }
+}
+
+final class NeverProvidingPasteboardData: NSObject, NSPasteboardItemDataProvider {
+    func pasteboard(_: NSPasteboard?, item _: NSPasteboardItem, provideDataForType _: NSPasteboard.PasteboardType) {}
+}
+
 @MainActor
 func withMCPClipboardBoard(
     slotName: String = "vdi",

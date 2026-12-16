@@ -63,11 +63,11 @@ public struct ClipboardTool: MCPTool {
                     "The '-' stdout sentinel is not supported because MCP stdout carries JSON-RPC; " +
                     "omit outputPath to receive UTF-8 text in the tool response."),
             "slot": SchemaBuilder.string(description: "Save/restore slot name (default: \"0\")"),
-            "clear_after": SchemaBuilder.boolean(
-                description: "restore only: empty the slot after a successful restore. By default the slot is " +
-                    "kept, so it can be restored again."),
         ]
         if foregroundCapable {
+            properties["clear_after"] = SchemaBuilder.boolean(
+                description: "restore only: empty the slot after a confirmed restore. By default the slot is " +
+                    "kept, so it can be restored again.")
             properties["text"] = SchemaBuilder.string(description: "Plain text to set on the clipboard")
             properties["file_path"] = SchemaBuilder.string(description: "Path to a file to copy (binary or text)")
             properties["data_base64"] = SchemaBuilder.string(description: "Base64-encoded data to copy")
@@ -228,14 +228,18 @@ public struct ClipboardTool: MCPTool {
             return ToolResponse.error(
                 "Clipboard is empty: nothing was saved. Slot \"\(slot)\" was left unchanged.")
         }
-        var message = "Saved \(report.itemCount) clipboard item(s) to slot \"\(report.slot)\" " +
+        let partial = !report.unreadableTypes.isEmpty
+        var message = (partial ? "Partly saved " : "Saved ") +
+            "\(report.itemCount) clipboard item(s) to slot \"\(report.slot)\" " +
             "(\(report.types.joined(separator: ", ")); \(report.byteCount) bytes)."
-        if !report.unreadableTypes.isEmpty {
+        if partial {
             message += " Not saved, because they could not be read: " +
-                "\(report.unreadableTypes.joined(separator: ", "))."
+                "\(report.unreadableTypes.joined(separator: ", ")). Restoring this slot may not bring back " +
+                "the original content."
         }
         return ToolResponse.text(message, meta: .object([
             "slot": .string(report.slot),
+            "partial": .bool(partial),
             "item_count": .int(report.itemCount),
             "types": .array(report.types.map(Value.string)),
             "byte_count": .int(report.byteCount),
