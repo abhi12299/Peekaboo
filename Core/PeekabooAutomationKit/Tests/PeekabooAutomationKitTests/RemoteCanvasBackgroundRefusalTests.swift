@@ -17,30 +17,13 @@ struct RemoteCanvasBackgroundRefusalTests {
         #expect(WindowRoutedApplicationClassifier(metadata: metadata).kind == .remoteCanvas)
     }
 
+    /// Events posted to the client process never reach the remote side, so the event route is refused.
     @Test
-    func `a background operation on a remote canvas is refused before it runs`() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("remote-canvas-refusal-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let executor = DesktopOperationExecutor(
-            laneCoordinator: DesktopOperationLaneCoordinator(coordinationRootURL: root),
-            isRemoteCanvasProcess: { $0 == 4242 })
+    func `a background event route on a remote canvas is refused before anything is posted`() async throws {
+        let (executor, cleanup) = Self.executor()
+        defer { cleanup() }
         var ranSteps: [String] = []
-        let plan = try DesktopOperationPlan(
-            verb: .click,
-            selector: .focused,
-            captureReceipt: DesktopOperationPlan.CaptureReceipt(
-                target: .process(UIAutomationTarget.Process(processIdentifier: 4242))),
-            strategy: .actionFirst,
-            prepare: { ranSteps.append("prepare") },
-            action: .init {
-                ranSteps.append("action")
-                return UIInputExecutionResult.Action(outcome: .confirmedNoChange())
-            },
-            synthesis: .init {
-                ranSteps.append("synthesis")
-                return .confirmedNoChange()
-            })
+        let plan = try Self.plan(strategy: .synthOnly, steps: { ranSteps.append($0) })
 
         do {
             _ = try await executor.execute(plan)
@@ -51,6 +34,50 @@ struct RemoteCanvasBackgroundRefusalTests {
             #expect(failure.message.contains("remote desktop"))
             #expect(failure.hint?.contains("foreground=true") == true)
         }
-        #expect(ranSteps.isEmpty)
+        #expect(!ranSteps.contains("synthesis"))
+    }
+
+    /// Accessibility actions on the client's own controls (its device list, toolbar, connect dialog) worked
+    /// before and need no events, so they still run.
+    @Test
+    func `a background accessibility action on a remote canvas still runs`() async throws {
+        let (executor, cleanup) = Self.executor()
+        defer { cleanup() }
+        var ranSteps: [String] = []
+        let plan = try Self.plan(strategy: .actionFirst, steps: { ranSteps.append($0) })
+
+        _ = try await executor.execute(plan)
+
+        #expect(ranSteps == ["prepare", "action"])
+    }
+
+    static func executor() -> (DesktopOperationExecutor, () -> Void) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("remote-canvas-refusal-\(UUID().uuidString)", isDirectory: true)
+        let executor = DesktopOperationExecutor(
+            laneCoordinator: DesktopOperationLaneCoordinator(coordinationRootURL: root),
+            isRemoteCanvasProcess: { $0 == 4242 })
+        return (executor, { try? FileManager.default.removeItem(at: root) })
+    }
+
+    static func plan(
+        strategy: UIInputStrategy,
+        steps: @escaping @MainActor (String) -> Void) throws -> DesktopOperationPlan
+    {
+        try DesktopOperationPlan(
+            verb: .click,
+            selector: .focused,
+            captureReceipt: DesktopOperationPlan.CaptureReceipt(
+                target: .process(UIAutomationTarget.Process(processIdentifier: 4242))),
+            strategy: strategy,
+            prepare: { steps("prepare") },
+            action: .init {
+                steps("action")
+                return UIInputExecutionResult.Action(outcome: .confirmedNoChange())
+            },
+            synthesis: .init {
+                steps("synthesis")
+                return .confirmedNoChange()
+            })
     }
 }

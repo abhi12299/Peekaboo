@@ -591,6 +591,7 @@ extension ExactWindowHeldPointerLifecycleTests {
         } catch let failure as DesktopActionFailure {
             #expect(failure.outcome.state == .refused)
             #expect(failure.message.contains("remote desktop"))
+            #expect(failure.targetReceipt != nil)
         }
         #expect(fixture.state.postedTypes.isEmpty)
         #expect(fixture.lifecycle.registeredOwnerCountForTesting == 0)

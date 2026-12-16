@@ -149,8 +149,10 @@ struct PasteCommand: ActionOutputFormattable, ErrorHandlingCommand, OutputFormat
                 print("📋 Payload: \(outcome.setResult.utiIdentifier) (\(outcome.setResult.data.count) bytes)")
                 print("♻️  \(ClipboardTemporaryCleanupStatus.humanDescription(for: outcome.cleanupStatus))")
                 if outcome.restoreErrorDescription != nil {
-                    print("⚠️  Clipboard restoration failed. Do not retry the paste; " +
-                        "the previous clipboard contents may be unavailable.")
+                    print(
+                        "⚠️  Clipboard restoration failed. Do not retry the paste; " +
+                            "the previous clipboard contents may be unavailable."
+                    )
                 }
                 if let restoreErrorDescription = outcome.restoreErrorDescription {
                     print("♻️  Restore error: \(restoreErrorDescription)")
@@ -243,9 +245,12 @@ struct PasteCommand: ActionOutputFormattable, ErrorHandlingCommand, OutputFormat
                 cleanupStatus: clipboardMutation.cleanupStatus,
                 cleanupErrorDescription: cleanupErrorDescription,
                 reportedFailure: actionErrorEnvelopeMetadata(for: primaryError, isActionCommand: true).failure,
-                standardErrorCode: StandardErrorCode(rawValue:
-                    ((primaryError as? any ResultEnvelopeError)?.envelopeCode ?? self.mapErrorToCode(primaryError))
-                        .rawValue)
+                standardErrorCode: StandardErrorCode(
+                    rawValue: (
+                        (primaryError as? any ResultEnvelopeError)?.envelopeCode ?? self.mapErrorToCode(primaryError)
+                    )
+                    .rawValue
+                )
             )
         }
         defer {
@@ -700,8 +705,7 @@ struct PasteCommand: ActionOutputFormattable, ErrorHandlingCommand, OutputFormat
         restoreErrorDescription: String?,
         fallbackRoute: DesktopActionOutcome.Route
     ) -> DesktopActionOutcome? {
-        guard restoreErrorDescription != nil else { return actionOutcome }
-        guard mutationDisposition.mutationDispatched else { return actionOutcome }
+        guard restoreErrorDescription != nil, mutationDisposition.mutationDispatched else { return actionOutcome }
         let route = actionOutcome?.route ?? fallbackRoute
         switch mutationDisposition {
         case .none:
@@ -850,8 +854,9 @@ struct PasteCommand: ActionOutputFormattable, ErrorHandlingCommand, OutputFormat
         expectedPIDIdentity: UInt64? = nil,
         requiresClipboardClaim: Bool = false
     ) async throws -> UIAutomationTarget? {
+        let target: UIAutomationTarget?
         do {
-            return try await self.verifiedBackgroundTarget(
+            target = try await self.verifiedBackgroundTarget(
                 expectedPIDIdentity: expectedPIDIdentity,
                 requiresClipboardClaim: requiresClipboardClaim
             )
@@ -861,6 +866,11 @@ struct PasteCommand: ActionOutputFormattable, ErrorHandlingCommand, OutputFormat
             try Task.checkCancellation()
             throw self.preDispatchActionError(for: error, reason: .targetUnavailable)
         }
+        // A remote-desktop client never receives background paste; refuse before the clipboard is touched.
+        if let refusal = RemoteCanvasApplications.backgroundInputRefusal(forProcess: target?.processIdentifier) {
+            throw refusal
+        }
+        return target
     }
 
     private func validateExplicitPIDIdentity(_ expectedPIDIdentity: UInt64?) throws {

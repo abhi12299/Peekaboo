@@ -50,12 +50,6 @@ final class DesktopOperationExecutor {
     }
 
     private func executePrepared(_ plan: DesktopOperationPlan) async throws -> UIInputExecutionResult {
-        if plan.deliveryIntent == .background,
-           let processIdentifier = plan.captureReceipt.processIdentifier,
-           self.isRemoteCanvasProcess(processIdentifier)
-        {
-            throw RemoteCanvasApplications.backgroundInputRefusal()
-        }
         let startedAt = Date()
         try await plan.prepare()
         let routing = plan.routing()
@@ -146,6 +140,14 @@ final class DesktopOperationExecutor {
         startedAt: Date,
         fallbackReason: UIInputFallbackReason?) async throws -> UIInputExecutionResult
     {
+        // Events posted to a remote-desktop client in the background never reach the remote side. Accessibility
+        // actions on the client's own controls are not events, so only this route is refused.
+        if plan.deliveryIntent == .background,
+           let processIdentifier = plan.captureReceipt.processIdentifier,
+           self.isRemoteCanvasProcess(processIdentifier)
+        {
+            throw RemoteCanvasApplications.backgroundInputRefusal()
+        }
         try await plan.synthesis.preflight()
         let outcome = try await plan.synthesis.execute()
         return UIInputExecutionResult(

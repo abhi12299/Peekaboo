@@ -162,6 +162,10 @@ Keyboard input and remote desktops:
   remote-desktop window. Larger values are ignored.
 - `PEEKABOO_REMOTE_CANVAS_BUNDLE_IDS`: comma-separated bundle IDs to treat as remote-desktop clients, in addition
   to the built-in list.
+- Background (non-foreground) clicks, typing, keys, paste, scrolls and drags aimed at a remote-desktop client are
+  refused before anything is sent, because they never reach the remote side. Accessibility actions on the client's
+  own controls still run. Detection is by the window owner's bundle ID only: a session shown in a browser tab or by
+  a helper app with another bundle ID is not detected; add its bundle ID with the variable above.
 
 Activity indicator:
 

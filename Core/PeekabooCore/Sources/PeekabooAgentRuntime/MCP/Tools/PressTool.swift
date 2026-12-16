@@ -533,6 +533,10 @@ public struct PressTool: MCPTool, MCPWindowObservingTool {
                 message: error.localizedDescription,
                 refusalReason: .targetUnavailable)
         }
+        // A remote-desktop window has no AX focus to pin, and background keys never reach the remote side.
+        if let refusal = RemoteCanvasApplications.backgroundInputRefusal(forProcess: plannedTarget.processIdentifier) {
+            throw refusal
+        }
         guard plannedTarget.exactWindow != nil else {
             throw PressToolValidationError(
                 message: "Background raw key presses require one exact-window receipt.",

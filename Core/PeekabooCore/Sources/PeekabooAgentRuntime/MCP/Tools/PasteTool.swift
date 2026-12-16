@@ -1128,6 +1128,10 @@ public struct PasteTool: MCPTool, MCPWindowObservingTool {
         guard let processIdentifier = authorizedTarget.processIdentifier else {
             throw PasteToolError("Background paste requires a resolved target process.")
         }
+        // Refuse a remote-desktop client before the clipboard is read or replaced: its paste never arrives.
+        if let refusal = RemoteCanvasApplications.backgroundInputRefusal(forProcess: processIdentifier) {
+            throw refusal
+        }
         if target.pid != nil {
             guard let expectedPIDIdentity,
                   authorizedTarget.processIdentity?.processStartIdentity == expectedPIDIdentity

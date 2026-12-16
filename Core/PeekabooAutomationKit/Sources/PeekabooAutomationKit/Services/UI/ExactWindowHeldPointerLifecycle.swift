@@ -295,7 +295,11 @@ final class ExactWindowHeldPointerLifecycle {
     {
         self.pruneTerminalHolds()
         if self.isRemoteCanvasProcess(request.windowIdentity.ownerProcessIdentifier) {
+            let exactWindow = try? UIAutomationTarget.ExactWindow(
+                identity: request.windowIdentity,
+                bounds: request.windowBounds)
             throw RemoteCanvasApplications.backgroundInputRefusal()
+                .attributed(to: exactWindow.map { DesktopTargetIdentity(exactWindow: $0).actionTargetReceipt })
         }
         guard request.expiresAfterSeconds.isFinite,
               (0.05...30).contains(request.expiresAfterSeconds)
@@ -449,6 +453,7 @@ final class ExactWindowHeldPointerLifecycle {
         try request.validate()
         if self.isRemoteCanvasProcess(request.target.identity.ownerProcessIdentifier) {
             throw RemoteCanvasApplications.backgroundInputRefusal()
+                .attributed(to: DesktopTargetIdentity(exactWindow: request.target).actionTargetReceipt)
         }
         let target = DesktopTargetIdentity(exactWindow: request.target)
         let owner = try self.createOwner(boundTo: processIdentity)

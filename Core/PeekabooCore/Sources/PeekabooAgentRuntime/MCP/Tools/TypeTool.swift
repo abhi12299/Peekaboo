@@ -341,6 +341,10 @@ extension TypeTool {
         let plannedTarget = try await self.backgroundKeyboardTarget(
             request: request,
             snapshot: snapshotContext)
+        // A remote-desktop window has no AX focus to pin, and background typing never reaches the remote side.
+        if let refusal = RemoteCanvasApplications.backgroundInputRefusal(forProcess: plannedTarget?.processIdentifier) {
+            throw refusal
+        }
         let targetWindowID = plannedTarget?.exactWindow?.identity.windowID
         let effectiveSnapshotId = snapshotContext?.id
         mutationTracker.snapshotId = effectiveSnapshotId

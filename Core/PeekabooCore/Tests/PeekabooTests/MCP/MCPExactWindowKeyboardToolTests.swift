@@ -59,6 +59,36 @@ struct MCPExactWindowKeyboardToolTests {
         #expect(await MainActor.run { fixture.automation.targetedHotkeyCalls.isEmpty })
     }
 
+    /// A remote-desktop window has no AX focus to pin. The refusal must come before the focus check, with the
+    /// foreground hint, and nothing may be sent.
+    @Test(arguments: ["press", "type"])
+    func `Background keys to a remote desktop window are refused before the focus check`(tool: String) async throws {
+        let fixture = await Self.makeFixture(focusedWindowID: nil)
+        let isRemote: @Sendable (pid_t) -> Bool = { $0 == 333 }
+        let response = try await RemoteCanvasApplications.$processOverride.withValue(isRemote) {
+            tool == "press"
+                ? try await PressTool(context: fixture.context).execute(arguments: ToolArguments(raw: [
+                    "window_id": 42,
+                    "keys": ["cmd+l"],
+                ]))
+                : try await TypeTool(context: fixture.context).execute(arguments: ToolArguments(raw: [
+                    "window_id": 42,
+                    "text": "hello",
+                ]))
+        }
+
+        #expect(response.isError)
+        let text = response.content.compactMap { content -> String? in
+            if case let .text(text, _, _) = content { return text }
+            return nil
+        }.joined()
+        #expect(text.contains("remote desktop"))
+        #expect(text.contains("foreground=true"))
+        #expect(await MainActor.run { fixture.automation.exactHotkeyCalls.isEmpty })
+        #expect(await MainActor.run { fixture.automation.targetedHotkeyCalls.isEmpty })
+        #expect(await MainActor.run { fixture.automation.targetedTypeActionsCalls.isEmpty })
+    }
+
     @Test
     func `Press exact window refuses focused owner drift when the focus session is off`() async throws {
         let fixture = await Self.makeFixture(focusedWindowID: 41)
@@ -452,9 +482,9 @@ struct MCPExactWindowKeyboardToolTests {
 
 @MainActor
 private final class ExactKeyboardAutomationService: MockAutomationService,
-    ExactWindowTargetedKeyboardServiceProtocol,
-    ScriptedUIAutomationActionOutcomeProviding,
-    TargetedFocusedElementServiceProtocol
+                                                    ExactWindowTargetedKeyboardServiceProtocol,
+                                                    ScriptedUIAutomationActionOutcomeProviding,
+                                                    TargetedFocusedElementServiceProtocol
 {
     struct TypeCall {
         let target: ExactWindowKeyboardTarget

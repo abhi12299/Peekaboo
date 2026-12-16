@@ -714,6 +714,37 @@ struct PasteToolTransactionGateTests {
         #expect(flock(contenderFD, LOCK_UN) == 0)
     }
 
+    /// A remote-desktop client gets background paste only as events that never reach the remote side. The
+    /// refusal must come before the user's clipboard is read or replaced.
+    @Test(arguments: [["text": "hi"], [:]])
+    func `Background paste to a remote desktop is refused before the clipboard is touched`(
+        payload: [String: String]) async throws
+    {
+        let app = Self.editorApplication()
+        let automation = await MainActor.run { MockAutomationService(accessibilityGranted: true) }
+        let applications = await MainActor.run { MockApplicationService(applications: [app]) }
+        let clipboard = await MainActor.run { TransactionGateClipboardService() }
+        let context = await MCPToolTestHelpers.makeContext(
+            automation: automation,
+            applications: applications,
+            clipboard: clipboard,
+            snapshotOwner: Self.uiSnapshots.owner)
+        var arguments: [String: Any] = ["app": "Editor", "restore_delay_ms": 0]
+        arguments.merge(payload) { $1 }
+
+        let isRemote: @Sendable (pid_t) -> Bool = { $0 == 333 }
+        let response = try await RemoteCanvasApplications.$processOverride.withValue(isRemote) {
+            try await PasteTool(context: context).execute(arguments: ToolArguments(raw: arguments))
+        }
+
+        #expect(response.isError)
+        #expect(self.responseText(response).contains("remote desktop"))
+        #expect(self.responseText(response).contains("foreground=true"))
+        #expect(await MainActor.run { automation.targetedHotkeyCalls }.isEmpty)
+        #expect(await MainActor.run { clipboard.current?.textPreview } == "prior")
+        #expect(await MainActor.run { clipboard.restoreCallCount } == 0)
+    }
+
     @Test
     func `Current clipboard background paste is explicitly unverified`() async throws {
         let app = Self.editorApplication()
@@ -1144,7 +1175,7 @@ private final class PasteAdmissionTestGate: ClipboardPasteTransactionGating {
 
 @MainActor
 private final class OutcomePasteAutomationService: MockAutomationService,
-    ScriptedUIAutomationActionOutcomeProviding
+                                                   ScriptedUIAutomationActionOutcomeProviding
 {
     let uiAutomationOutcomeScript: UIAutomationOutcomeScript
     let uiAutomationOutcomeTargetIdentity: DesktopTargetIdentity?
@@ -1311,9 +1342,9 @@ private final class TransactionGateClipboardService: ScriptedClipboardService {
     }
 }
 
+@MainActor
 extension PasteToolTransactionGateTests {
     @Test
-    @MainActor
     func `current clipboard permission refusal retains only prior foreground focus`() async throws {
         let automation = MockAutomationService(accessibilityGranted: true)
         let windows = RecordingWindowService()
