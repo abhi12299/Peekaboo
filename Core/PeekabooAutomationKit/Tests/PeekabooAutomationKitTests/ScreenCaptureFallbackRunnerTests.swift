@@ -219,6 +219,35 @@ private final class ConfirmationRecorder {
     }
 }
 
+/// A capture cancelled while it waits for a hidden overlay to leave the window list stops there: it reports the
+/// cancellation, never runs the capture, and lets the renderers show their overlays again.
+@Suite
+struct ClassicGuardCancellationTests {
+    @Test
+    @MainActor
+    func `a capture cancelled while it waits for the overlay to leave does not run`() async throws {
+        let suppressor = FakeOverlaySuppressor(confirms: true)
+        let reads = ReadCounter()
+        let ran = ReadCounter()
+        let task = Task { @MainActor in
+            try await PhantomCursorEndpoint.$overlayOwnersOverride.withValue([501]) {
+                try await PhantomCursorEndpoint.$onScreenOverlaysProvider.withValue({ _ = reads.next(); return [77] }) {
+                    try await ScreenCaptureService.$overlaySuppressorOverride.withValue(suppressor) {
+                        try await ScreenCaptureService.withClassicOverlayGuard { _ = ran.next() }
+                    }
+                }
+            }
+        }
+        while !suppressor.suppressed { await Task.yield() }
+        task.cancel()
+
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(ran.next() == 1)
+        #expect(reads.next() < 10)
+        #expect(suppressor.released)
+    }
+}
+
 enum ClassicSuppressionCase: CaseIterable, Sendable {
     case nothingOnScreen
     case suppressed

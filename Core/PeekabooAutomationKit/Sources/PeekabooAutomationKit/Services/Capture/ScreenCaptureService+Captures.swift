@@ -39,7 +39,8 @@ extension ScreenCaptureService {
             let suppressor = self.overlaySuppressorOverride ?? RendererOverlaySuppressor()
             guard let suppressed = await suppressor.suppress(lease: 5) else { throw refused }
             do {
-                guard await self.overlaysLeaveScreen(renderers: renderers) else { throw refused }
+                guard try await self.overlaysLeaveScreen(renderers: renderers) else { throw refused }
+                try Task.checkCancellation()
                 let result = try await body()
                 await suppressor.release(suppressed)
                 return result
@@ -55,16 +56,18 @@ extension ScreenCaptureService {
 
     /// True once no overlay of `renderers` is on screen. A renderer confirms a hide before the window server applies
     /// it, so the window list is read again for a short time; false when it stays or the list cannot be read.
-    nonisolated static func overlaysLeaveScreen(renderers: Set<pid_t>) async -> Bool {
+    /// Throws CancellationError when the capture is cancelled while it waits.
+    nonisolated static func overlaysLeaveScreen(renderers: Set<pid_t>) async throws -> Bool {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: self.overlayLeaveTimeout)
         while true {
+            try Task.checkCancellation()
             guard let onScreen = PhantomCursorEndpoint.onScreenOverlayWindowIDs(renderers: renderers) else {
                 return false
             }
             if onScreen.isEmpty { return true }
             guard clock.now < deadline else { return false }
-            try? await Task.sleep(for: .milliseconds(10))
+            try await Task.sleep(for: .milliseconds(10))
         }
     }
 
