@@ -52,6 +52,14 @@ final class ActivityPillController {
     private var isShown = false
     private var showRetryWork: Cancellation?
     private var suppression: Cancellation?
+    /// True from the last action's end until the linger hides the pill: the pill still shows then.
+    private var lingering = false
+    private var lastText = ActivityPillController.title
+
+    private var shouldShow: Bool {
+        self.isRunning || self.lingering
+    }
+
     private var actions: [String: Action] = [:]
     private var nextOrder = 0
     private var hideWork: Cancellation?
@@ -74,6 +82,7 @@ final class ActivityPillController {
     func begin(id: String, label: String?) {
         self.hideWork?.cancel()
         self.hideWork = nil
+        self.lingering = false
         let previous = self.actions[id]
         previous?.watchdog.cancel()
         let watchdog = self.schedule(Self.watchdog) { [weak self] in
@@ -92,20 +101,21 @@ final class ActivityPillController {
     /// (never during a capture) and tries again shortly while a capture runs.
     private func present() {
         guard self.suppression == nil else { return }
+        if self.isRunning { self.lastText = self.text }
         guard !self.isShown else {
-            self.surface.show(text: self.text)
+            self.surface.show(text: self.lastText)
             return
         }
         self.showRetryWork?.cancel()
         self.showRetryWork = nil
         let shown = self.gate { [self] in
-            self.surface.show(text: self.text)
+            self.surface.show(text: self.lastText)
         }
         if shown {
             self.isShown = true
         } else {
             self.showRetryWork = self.schedule(Self.showRetry) { [weak self] in
-                guard let self, self.isRunning else { return }
+                guard let self, self.shouldShow else { return }
                 self.present()
             }
         }
@@ -130,7 +140,7 @@ final class ActivityPillController {
         guard let suppression else { return }
         suppression.cancel()
         self.suppression = nil
-        if self.isRunning { self.present() }
+        if self.shouldShow { self.present() }
     }
 
     /// Ends action `id`; an unknown or already expired ID changes nothing.
@@ -143,8 +153,10 @@ final class ActivityPillController {
         action.watchdog.cancel()
         if self.actions.isEmpty {
             self.hideWork?.cancel()
+            self.lingering = true
             self.hideWork = self.schedule(Self.linger) { [weak self] in
                 guard let self, self.actions.isEmpty else { return }
+                self.lingering = false
                 self.showRetryWork?.cancel()
                 self.isShown = false
                 self.surface.hide()

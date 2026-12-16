@@ -156,18 +156,29 @@ public enum PhantomCursorEndpoint {
 
     /// One fixed directory per user, `/tmp/peekaboo-<uid>/`, so processes with different TMPDIR values (two MCP
     /// clients) share the registry and the capture lock; short enough for `sun_path`. It must be this user's and
-    /// private (0700); otherwise the per-process temporary directory is used.
+    /// private (0700). Otherwise every process of this user uses `~/Library/Caches/peekaboo-overlays/` instead:
+    /// never the per-process TMPDIR, which would split the lock.
     public static var sharedDirectory: String {
-        let path = "/tmp/peekaboo-\(getuid())"
+        self.sharedDirectory(primary: "/tmp/peekaboo-\(getuid())", home: NSHomeDirectory())
+    }
+
+    static func sharedDirectory(primary: String, home: String) -> String {
+        if self.privateDirectory(primary) { return primary + "/" }
+        let fallback = home + "/Library/Caches/peekaboo-overlays"
+        _ = try? FileManager.default.createDirectory(
+            atPath: home + "/Library/Caches",
+            withIntermediateDirectories: true)
+        _ = self.privateDirectory(fallback)
+        // Used even if it cannot be verified: then locks and sockets fail there, and captures refuse.
+        return fallback + "/"
+    }
+
+    /// Makes `path` (0700) if missing; true when it is a real directory of this user with no group/other access.
+    private static func privateDirectory(_ path: String) -> Bool {
         _ = mkdir(path, 0o700)
         var info = stat()
-        if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(),
-           info.st_mode & 0o077 == 0
-        {
-            return path + "/"
-        }
-        let fallback = NSTemporaryDirectory()
-        return fallback.hasSuffix("/") ? fallback : fallback + "/"
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == getuid() &&
+            info.st_mode & 0o077 == 0
     }
 
     /// Takes the host lock for `owner` and writes the renderer's PID into it, so other processes can tell a live

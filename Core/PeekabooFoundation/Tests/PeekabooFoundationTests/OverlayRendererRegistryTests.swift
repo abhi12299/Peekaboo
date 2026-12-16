@@ -106,6 +106,25 @@ struct OverlayRendererRegistryTests {
         #expect(PhantomCursorEndpoint.hostLockPath(owner: 42).hasPrefix(directory))
     }
 
+    /// When the /tmp directory cannot be used (another user owns it, or it is open to others), every process of
+    /// this user falls back to the same directory in the home folder, never to its own TMPDIR.
+    @Test
+    func `an unusable shared directory falls back to one per-user directory`() throws {
+        let root = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let open = root + "open"
+        try FileManager.default.createDirectory(atPath: open, withIntermediateDirectories: true)
+        chmod(open, 0o777)
+        let home = root + "home"
+
+        let directory = PhantomCursorEndpoint.sharedDirectory(primary: open, home: home)
+
+        #expect(directory == home + "/Library/Caches/peekaboo-overlays/")
+        var info = stat()
+        #expect(lstat(directory, &info) == 0)
+        #expect(info.st_mode & 0o777 == 0o700)
+    }
+
     static func temporaryDirectory() throws -> String {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("pkb-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)

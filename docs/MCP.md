@@ -180,7 +180,8 @@ Activity indicator:
   known by its lock file (with its PID inside), not by a window title.
 - Peekaboo's own screenshots never contain it. Captures hold a shared lock, and a hidden pill appears only
   after taking that lock, so no pill appears during a capture. The lock, the helper registry and the sockets
-  live in `/tmp/peekaboo-<uid>/` (private to the user), so processes with different TMPDIR values share them.
+  live in `/tmp/peekaboo-<uid>/` (private to the user; if that cannot be used, `~/Library/Caches/peekaboo-overlays/`),
+  so processes with different TMPDIR values share them. The phantom cursor takes the same lock before it appears.
   ScreenCaptureKit screen and area captures exclude every helper process (its windows, also ones it shows
   later) and refuse when a helper with an overlay on screen cannot be excluded. While an overlay is on screen,
   `auto` mode tries ScreenCaptureKit first. The system `screencapture` engine cannot exclude windows: when it

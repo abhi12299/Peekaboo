@@ -112,10 +112,23 @@ final class PhantomCursorRenderer {
         let completion: (() -> Void)?
     }
 
-    init(makePill: @escaping () -> ActivityPillController = {
-        ActivityPillController(surface: ActivityPillPanelSurface(), schedule: ActivityPillController.dispatchSchedule)
-    }) {
+    private let overlayGate: ActivityPillController.ShowGate
+
+    /// True while the cursor is on screen.
+    var isCursorShowing: Bool {
+        self.isShowing
+    }
+
+    init(
+        makePill: @escaping () -> ActivityPillController = {
+            ActivityPillController(
+                surface: ActivityPillPanelSurface(),
+                schedule: ActivityPillController.dispatchSchedule)
+        },
+        overlayGate: @escaping ActivityPillController.ShowGate = ActivityPillController.captureLockGate)
+    {
         self.makePill = makePill
+        self.overlayGate = overlayGate
         let effectLevel = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
         let cursorLevel = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
         self.cursorPanel = PhantomCursorPanel(
@@ -133,9 +146,19 @@ final class PhantomCursorRenderer {
 
     func handle(_ request: PhantomCursorRequest, reply: @escaping @Sendable (PhantomCursorReply) -> Void) {
         self.lastActivity = Date()
-        // While a capture has overlays suppressed, the cursor does not draw (it would appear in the image).
-        if request.kind == .move || request.kind == .click, let suppressedUntil, suppressedUntil > Date() {
-            reply(PhantomCursorReply(ok: true))
+        if request.kind == .move || request.kind == .click {
+            // While a capture has overlays suppressed, the cursor does not draw (it would appear in the image).
+            if let suppressedUntil, suppressedUntil > Date() {
+                reply(PhantomCursorReply(ok: true))
+                return
+            }
+            // A hidden cursor first appears only under the capture lock, like the pill: never during a capture.
+            if !self.isShowing {
+                let handled = self.overlayGate { self.handleCursor(request, reply: reply) }
+                if !handled { reply(PhantomCursorReply(ok: true)) }
+                return
+            }
+            self.handleCursor(request, reply: reply)
             return
         }
         switch request.kind {
@@ -163,6 +186,18 @@ final class PhantomCursorRenderer {
             // The cursor only: the pill stays up while its actions run.
             self.hide()
             reply(PhantomCursorReply(ok: true))
+        case .move, .click:
+            self.handleCursor(request, reply: reply)
+            return
+        }
+        self.scheduleRest()
+    }
+
+    private func handleCursor(
+        _ request: PhantomCursorRequest,
+        reply: @escaping @Sendable (PhantomCursorReply) -> Void)
+    {
+        switch request.kind {
         case .move:
             guard let point = request.point else {
                 reply(PhantomCursorReply(ok: false, detail: "missing point"))
@@ -188,6 +223,9 @@ final class PhantomCursorRenderer {
                     self?.playClick(at: point, kind: kind, target: target)
                 }
             }
+        default:
+            reply(PhantomCursorReply(ok: false, detail: "not a cursor request"))
+            return
         }
         self.scheduleRest()
     }

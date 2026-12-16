@@ -136,6 +136,34 @@ extension ActivityPillTests {
         #expect(surface.events.last == "show Peekaboo is active · Notes")
     }
 
+    /// The pill shows for its linger after the last action. If it was waiting for a capture, or suppressed by
+    /// one, when that action ended, it still comes back for the rest of the linger.
+    @Test(arguments: [false, true])
+    func `a pill held back by a capture still shows its linger`(suppressed: Bool) {
+        let surface = FakePillSurface()
+        let clock = ManualPillClock()
+        var captureRunning = !suppressed
+        let pill = ActivityPillController(surface: surface, schedule: clock.schedule) { show in
+            guard !captureRunning else { return false }
+            show()
+            return true
+        }
+
+        pill.begin(id: "a", label: nil)
+        if suppressed { pill.suppress(for: 5) }
+        pill.end(id: "a")
+        captureRunning = false
+        if suppressed {
+            pill.release()
+        } else {
+            clock.fire(delay: ActivityPillController.showRetry)
+        }
+
+        #expect(surface.events.last == "show Peekaboo is active")
+        clock.fire(delay: ActivityPillController.linger)
+        #expect(surface.events.last == "hide")
+    }
+
     @Test
     func `a suppression lease runs out on its own`() {
         let surface = FakePillSurface()
@@ -225,6 +253,20 @@ extension ActivityPillTests {
         #expect(surface.events.last == "show Peekaboo is active")
     }
 
+    /// The phantom cursor, like the pill, first appears only under the capture lock: while a capture holds it, a
+    /// move or click draws nothing (and is still answered).
+    @Test
+    func `a hidden cursor does not appear while a capture runs`() {
+        let replies = ReplyCounter()
+        let renderer = PhantomCursorRenderer(overlayGate: { _ in false })
+
+        renderer.handle(PhantomCursorRequest(kind: .move, point: CGPoint(x: 10, y: 10))) { _ in replies.add() }
+        renderer.handle(PhantomCursorRequest(kind: .click, point: CGPoint(x: 10, y: 10))) { _ in replies.add() }
+
+        #expect(!renderer.isCursorShowing)
+        #expect(replies.count == 2)
+    }
+
     /// With only the phantom cursor in use, the pill's panel is never made.
     @Test
     func `the pill is made only when an action begins`() {
@@ -278,5 +320,16 @@ final class ManualPillClock {
         let due = self.pending
         self.items.removeAll()
         for item in due { item.work() }
+    }
+}
+
+final class ReplyCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    var count: Int { self.lock.withLock { self.value } }
+
+    func add() {
+        self.lock.withLock { self.value += 1 }
     }
 }
