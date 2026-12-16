@@ -277,6 +277,27 @@ extension ActivityPillTests {
         #expect(ActivityPillPanelSurface.alpha(pointer: CGPoint(x: item.x, y: item.y), pill: pill) == item.alpha)
     }
 
+    /// The entrance spring stretches the pill past its final width for a moment; the panel keeps enough clear room
+    /// on each side that the window never cuts its ends flat. The spring is simulated here, step by step.
+    @Test(arguments: [120.0, 160.0, 300.0, 450.0])
+    func `the panel leaves room for the entrance spring's widest moment`(width: Double) {
+        let spring = ActivityPillPanelSurface.entranceSpringX
+        var scale = spring.from
+        var velocity = 0.0
+        var peak = scale
+        let step = 1.0 / 2000
+        for _ in 0..<4000 {
+            let force = -spring.stiffness * (scale - 1) - spring.damping * velocity
+            velocity += force / spring.mass * step
+            scale += velocity * step
+            peak = max(peak, scale)
+        }
+        let reach = (peak - 1) * width / 2
+
+        #expect(peak > 1)
+        #expect(Double(ActivityPillPanelSurface.Metrics.horizontalMargin(forWidth: CGFloat(width))) >= reach + 1)
+    }
+
     /// A suppress request hides the pill (also one made during the suppression) until the release request.
     @Test
     func `suppress and release requests hide and restore the pill`() {
