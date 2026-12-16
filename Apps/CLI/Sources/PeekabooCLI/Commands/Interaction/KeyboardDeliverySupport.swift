@@ -36,8 +36,9 @@ enum KeyboardDeliverySupport {
             applications: services.applications,
             windows: services.windows
         )
+        let planned: UIAutomationTarget
         do {
-            return try await planner.plan(
+            planned = try await planner.plan(
                 selector: target.selector,
                 snapshotExactWindow: snapshotTarget,
                 requiresExplicitExactWindow: requiresExplicitExactWindow
@@ -58,6 +59,17 @@ enum KeyboardDeliverySupport {
                     "Capture fresh UI state. (\(error.localizedDescription))"
             )
         }
+        // A remote-desktop window has no AX focus to pin, and background keys never reach the remote side.
+        // Refuse before the focus check and before paste touches the clipboard.
+        if let refusal = RemoteCanvasApplications.backgroundInputRefusal(forProcess: planned.processIdentifier) {
+            throw PreDispatchActionError(
+                message: refusal.message,
+                code: .INTERACTION_FAILED,
+                hint: refusal.hint,
+                reason: .operationUnsupported
+            )
+        }
+        return planned
     }
 
     private static func backgroundTargetRequiredError() -> PreDispatchActionError {

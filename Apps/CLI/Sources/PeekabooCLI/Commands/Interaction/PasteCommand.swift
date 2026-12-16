@@ -854,9 +854,8 @@ struct PasteCommand: ActionOutputFormattable, ErrorHandlingCommand, OutputFormat
         expectedPIDIdentity: UInt64? = nil,
         requiresClipboardClaim: Bool = false
     ) async throws -> UIAutomationTarget? {
-        let target: UIAutomationTarget?
         do {
-            target = try await self.verifiedBackgroundTarget(
+            return try await self.verifiedBackgroundTarget(
                 expectedPIDIdentity: expectedPIDIdentity,
                 requiresClipboardClaim: requiresClipboardClaim
             )
@@ -866,11 +865,6 @@ struct PasteCommand: ActionOutputFormattable, ErrorHandlingCommand, OutputFormat
             try Task.checkCancellation()
             throw self.preDispatchActionError(for: error, reason: .targetUnavailable)
         }
-        // A remote-desktop client never receives background paste; refuse before the clipboard is touched.
-        if let refusal = RemoteCanvasApplications.backgroundInputRefusal(forProcess: target?.processIdentifier) {
-            throw refusal
-        }
-        return target
     }
 
     private func validateExplicitPIDIdentity(_ expectedPIDIdentity: UInt64?) throws {

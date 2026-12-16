@@ -51,6 +51,42 @@ struct RemoteCanvasBackgroundRefusalTests {
         #expect(ranSteps == ["prepare", "action"])
     }
 
+    /// Background typing tries an AX edit first and falls back to key events posted to the process. On a
+    /// remote canvas the AX edit is unsupported, and the fallback events never reach the remote side.
+    @Test
+    func `background typing falls back to no key event on a remote canvas`() async {
+        var posted: [String] = []
+        var driver = TargetedTypeInputDriver()
+        driver.insertText = { _, _, _, _, _ in .unsupported }
+        driver.typeCharacter = { character, _ in posted.append(String(character)) }
+        driver.tapKey = { code, _, _ in posted.append("key \(code)") }
+        let isRemote: @Sendable (pid_t) -> Bool = { $0 == 4242 }
+
+        await RemoteCanvasApplications.$processOverride.withValue(isRemote) {
+            do {
+                _ = try await driver.character(
+                    "a",
+                    processIdentifier: 4242,
+                    strategy: .actionFirst,
+                    keyboardDelivery: .init(mechanism: .processTargetedEvents, mode: .background))
+                Issue.record("Expected the character to be refused")
+            } catch let failure as DesktopActionFailure {
+                #expect(failure.message.contains("remote desktop"))
+            } catch {
+                Issue.record("Unexpected error: \(error)")
+            }
+            do {
+                try driver.tapKeyboardKey(0, flags: .maskCommand, processIdentifier: 4242)
+                Issue.record("Expected the key to be refused")
+            } catch let failure as DesktopActionFailure {
+                #expect(failure.message.contains("remote desktop"))
+            } catch {
+                Issue.record("Unexpected error: \(error)")
+            }
+        }
+        #expect(posted.isEmpty)
+    }
+
     static func executor() -> (DesktopOperationExecutor, () -> Void) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("remote-canvas-refusal-\(UUID().uuidString)", isDirectory: true)

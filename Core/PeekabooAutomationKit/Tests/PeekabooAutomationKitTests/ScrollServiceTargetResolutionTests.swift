@@ -438,6 +438,53 @@ struct ScrollServiceTargetResolutionTests {
         #expect(synthetic.events.isEmpty)
     }
 
+    /// A remote-desktop window has no AX scroll target and no wheel capability. The caller must get the
+    /// remote-desktop refusal with its foreground hint, not the generic unsupported-route message.
+    @Test
+    @MainActor
+    func `background scroll in a remote desktop window gets the remote desktop refusal`() async throws {
+        let laneRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("remote-scroll-refusal-lane-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: laneRoot) }
+        let element = DetectedElement(
+            id: "S1",
+            type: .group,
+            label: "Remote desktop canvas",
+            bounds: CGRect(x: 20, y: 30, width: 300, height: 400),
+            attributes: ["role": "AXGroup"])
+        let action = ScrollRecordingActionInputDriver(
+            scrollError: ActionInputError.unsupported(.actionUnsupported))
+        let synthetic = ScrollRecordingSyntheticInputDriver()
+        let service = try await ScrollService(
+            snapshotManager: InMemorySnapshotManager.containing(
+                Self.exactDetectionResult(element: element)),
+            actionInputDriver: action,
+            syntheticInputDriver: synthetic,
+            automationElementResolver: ScrollFixedAutomationElementResolver(),
+            backgroundWheelCapability: { _ in false },
+            exactWindowIdentityValidator: { _, _ in true },
+            processStartIdentityProvider: { _ in 11 },
+            desktopOperationExecutor: DesktopOperationExecutor(
+                laneCoordinator: DesktopOperationLaneCoordinator(coordinationRootURL: laneRoot)))
+        let isRemote: @Sendable (pid_t) -> Bool = { $0 == getpid() }
+
+        do {
+            _ = try await RemoteCanvasApplications.$processOverride.withValue(isRemote) {
+                try await service.scroll(Self.backgroundRequest())
+            }
+            Issue.record("Expected the remote desktop refusal")
+        } catch let error as DesktopActionFailure {
+            #expect(error.outcome.state == .refused)
+            #expect(error.outcome.dispatchState == .none)
+            #expect(error.message.contains("remote desktop"))
+            #expect(error.hint?.contains("foreground=true") == true)
+            #expect(error.targetReceipt?.windowID == 42)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect(synthetic.events.isEmpty)
+    }
+
     /// Chromium web content has no AX scroll bars and no wheel route. A target the snapshot places
     /// beyond the visible page in the requested direction is revealed with AXScrollToVisible instead.
     @Test(arguments: [

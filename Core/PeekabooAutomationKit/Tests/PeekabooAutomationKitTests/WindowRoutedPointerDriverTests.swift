@@ -969,6 +969,81 @@ extension WindowRoutedPointerDriverTests {
         #expect(specifications.isEmpty)
     }
 
+    /// Every background pointer route (positional clicks, focus clicks, holds, wheels) ends here. Events
+    /// posted to a remote-desktop client never reach the remote side, so none may be posted.
+    @Test
+    @MainActor
+    func `pointer events to a remote desktop client are refused before posting`() async {
+        var posts = 0
+        let receipt = Self.receipt()
+        let driver = WindowRoutedPointerDriver(
+            hasPostEventAccess: { true },
+            resolveRoute: { _, _, _ in receipt },
+            routeIsCurrent: { _ in true },
+            makeEvent: { specification, point in
+                CGEvent(
+                    mouseEventSource: nil,
+                    mouseType: specification.type,
+                    mouseCursorPosition: point,
+                    mouseButton: specification.button)
+            },
+            makeScrollEvent: { _, _ in
+                CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0)
+            },
+            stampWindowLocation: { _, _ in true },
+            postSkyLight: { _, _ in posts += 1; return true },
+            postPublic: { _, _ in posts += 1 },
+            resolveTransport: { _ in .publicCGEvent },
+            applicationIsVisible: { _ in true },
+            windowIsVisible: { _ in true },
+            sleep: { _ in },
+            clickGroupIdentifier: { 993 })
+        let isRemote: @Sendable (pid_t) -> Bool = { $0 == 42 }
+
+        await RemoteCanvasApplications.$processOverride.withValue(isRemote) {
+            do {
+                _ = try await driver.click(
+                    at: receipt.screenPoint,
+                    button: .left,
+                    count: 1,
+                    targetProcessIdentifier: 42,
+                    targetWindowID: 7)
+                Issue.record("Expected the click to be refused")
+            } catch let failure as DesktopActionFailure {
+                #expect(failure.message.contains("remote desktop"))
+            } catch {
+                Issue.record("Unexpected error: \(error)")
+            }
+            do {
+                _ = try await driver.scroll(
+                    at: receipt.screenPoint,
+                    direction: .down,
+                    ticks: 1,
+                    targetProcessIdentifier: 42,
+                    targetWindowID: 7,
+                    expectedWindowIdentity: receipt.identity,
+                    expectedWindowBounds: receipt.bounds)
+                Issue.record("Expected the scroll to be refused")
+            } catch let failure as DesktopActionFailure {
+                #expect(failure.message.contains("remote desktop"))
+            } catch {
+                Issue.record("Unexpected error: \(error)")
+            }
+            do {
+                _ = try driver.prepareHold(
+                    at: receipt.screenPoint,
+                    button: .left,
+                    target: ExactWindowPointerTarget(identity: receipt.identity, bounds: receipt.bounds))
+                Issue.record("Expected the hold to be refused")
+            } catch let failure as DesktopActionFailure {
+                #expect(failure.message.contains("remote desktop"))
+            } catch {
+                Issue.record("Unexpected error: \(error)")
+            }
+        }
+        #expect(posts == 0)
+    }
+
     private static func receipt() -> WindowRoutedPointerDriver.RouteReceipt {
         WindowRoutedPointerDriver.RouteReceipt(
             identity: WindowMutationIdentity(

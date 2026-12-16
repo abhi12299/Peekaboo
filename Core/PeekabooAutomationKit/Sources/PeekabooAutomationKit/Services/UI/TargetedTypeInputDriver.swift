@@ -72,7 +72,10 @@ struct TargetedTypeInputDriver {
             action: {
                 try await self.insertText(String(character), processIdentifier, exactWindow, phase, validatedReceiver)
             },
-            synthesis: { try self.typeCharacter(character, processIdentifier) })
+            synthesis: {
+                try Self.refuseRemoteCanvas(processIdentifier)
+                try self.typeCharacter(character, processIdentifier)
+            })
     }
 
     func specialKey(
@@ -88,7 +91,10 @@ struct TargetedTypeInputDriver {
             strategy: strategy,
             keyboardDelivery: keyboardDelivery,
             action: { try await self.performTextKey(key, processIdentifier, exactWindow, phase, validatedReceiver) },
-            synthesis: { try self.tapKey(TypeServiceSpecialKeyMapping.keyCode(for: key), [], processIdentifier) })
+            synthesis: {
+                try Self.refuseRemoteCanvas(processIdentifier)
+                try self.tapKey(TypeServiceSpecialKeyMapping.keyCode(for: key), [], processIdentifier)
+            })
     }
 
     func clearUsingAccessibility(
@@ -107,7 +113,18 @@ struct TargetedTypeInputDriver {
     }
 
     func tapKeyboardKey(_ code: CGKeyCode, flags: CGEventFlags, processIdentifier: pid_t) throws {
-        try Self.performEvent { try self.tapKey(code, flags, processIdentifier) }
+        try Self.performEvent {
+            try Self.refuseRemoteCanvas(processIdentifier)
+            try self.tapKey(code, flags, processIdentifier)
+        }
+    }
+
+    /// Key events posted to a remote-desktop client never reach the remote side. AX edits on the client's own
+    /// fields still run; only the event fallback is refused.
+    private static func refuseRemoteCanvas(_ processIdentifier: pid_t) throws {
+        if let refusal = RemoteCanvasApplications.backgroundInputRefusal(forProcess: processIdentifier) {
+            throw refusal
+        }
     }
 
     private func dispatch(

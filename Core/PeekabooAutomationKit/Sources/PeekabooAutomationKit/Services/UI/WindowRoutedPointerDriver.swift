@@ -146,6 +146,14 @@ struct WindowRoutedPointerDriver {
         self.clickGroupIdentifier = clickGroupIdentifier
     }
 
+    /// Every background pointer route ends here. Events posted to a remote-desktop client never reach the
+    /// remote side, so they are refused before anything is posted.
+    private static func refuseRemoteCanvas(_ processIdentifier: pid_t) throws {
+        if let refusal = RemoteCanvasApplications.backgroundInputRefusal(forProcess: processIdentifier) {
+            throw refusal
+        }
+    }
+
     func click(
         at point: CGPoint,
         button: MouseButton,
@@ -165,6 +173,7 @@ struct WindowRoutedPointerDriver {
         guard (1...3).contains(count) else {
             throw PeekabooError.invalidInput("Window-routed click count must be between 1 and 3")
         }
+        try Self.refuseRemoteCanvas(targetProcessIdentifier)
         guard self.hasPostEventAccess() else {
             throw PeekabooError.permissionDeniedEventSynthesizing
         }
@@ -284,6 +293,7 @@ struct WindowRoutedPointerDriver {
             throw PeekabooError.serviceUnavailable(
                 "Exact-window held pointer delivery supports left and right buttons only")
         }
+        try Self.refuseRemoteCanvas(target.identity.ownerProcessIdentifier)
         guard self.hasPostEventAccess() else {
             throw PeekabooError.permissionDeniedEventSynthesizing
         }
@@ -436,6 +446,7 @@ struct WindowRoutedPointerDriver {
         expectedWindowIdentity: WindowMutationIdentity,
         expectedWindowBounds: CGRect) async throws -> DesktopActionOutcome
     {
+        try Self.refuseRemoteCanvas(targetProcessIdentifier)
         var postedEventCount = 0
         do {
             return try await self.scrollTrackingDispatch(

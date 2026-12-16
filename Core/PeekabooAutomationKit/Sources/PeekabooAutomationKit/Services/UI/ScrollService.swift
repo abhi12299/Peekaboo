@@ -304,6 +304,12 @@ public final class ScrollService {
         unavailableError: ActionInputError = .unsupported(.actionUnsupported)) async throws
         -> UIInputExecutionResult.Action
     {
+        // Wheel events posted to a remote-desktop client never reach the remote side.
+        if let refusal = RemoteCanvasApplications.backgroundInputRefusal(
+            forProcess: target.identity.ownerProcessIdentifier)
+        {
+            throw refusal.attributed(to: DesktopTargetIdentity(exactWindow: target).actionTargetReceipt)
+        }
         guard self.backgroundWheelCapability(target.identity.ownerProcessIdentifier),
               let targetWindowID = CGWindowID(exactly: target.identity.windowID)
         else {
