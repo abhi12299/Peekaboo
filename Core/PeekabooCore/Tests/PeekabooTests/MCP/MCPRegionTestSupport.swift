@@ -9,6 +9,12 @@ import UniformTypeIdentifiers
 @MainActor
 final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
     private var queued: [Data]
+
+    /// Adds an image to serve after the queued ones (the last image is served again once the queue runs out).
+    func enqueue(_ image: Data) {
+        self.queued.append(image)
+    }
+
     private(set) var capturedAreas: [CGRect] = []
     private(set) var capturedWindowIDs: [CGWindowID] = []
     private(set) var capturedWindowScales: [CaptureScalePreference] = []
@@ -20,6 +26,8 @@ final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
     var windowCaptureDelay: Duration?
     /// The window bounds each window capture reports in its metadata, in order; nil reports none.
     var reportedWindowBounds: [CGRect] = []
+    /// Runs during each window capture, e.g. to move another window over the target meanwhile.
+    var onWindowCapture: (@Sendable () -> Void)?
 
     init(_ images: [Data]) {
         self.queued = images
@@ -66,6 +74,7 @@ final class SequencedAreaCaptureService: ScreenCaptureServiceProtocol {
     {
         self.capturedWindowIDs.append(windowID)
         self.capturedWindowScales.append(scale)
+        self.onWindowCapture?()
         if let windowCaptureDelay { try await Task.sleep(for: windowCaptureDelay) }
         let image = self.queued.count > 1 ? self.queued.removeFirst() : self.queued.first ?? Data()
         let info = self.reportedWindowBounds.isEmpty ? nil : ServiceWindowInfo(
@@ -114,4 +123,22 @@ enum RegionTestImages {
     }
 
     static let glyph = CGRect(x: 150, y: 14, width: 7, height: 12)
+
+    /// A fully transparent image, as a click-through overlay panel draws nothing.
+    static func transparentPNG(width: Int, height: Int) -> Data {
+        let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        return data as Data
+    }
 }

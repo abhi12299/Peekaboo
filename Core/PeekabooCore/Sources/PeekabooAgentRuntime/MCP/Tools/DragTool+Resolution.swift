@@ -145,10 +145,30 @@ enum DragWindowChrome {
 
     /// Test seam: the visible windows of every layer, front to back.
     @TaskLocal static var liveWindowsOverride: [LiveWindow]?
+    /// Test seam: visible windows that can change while a call runs.
+    @TaskLocal static var liveWindowsBox: LiveWindowBox?
+
+    final class LiveWindowBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var windows: [LiveWindow]
+
+        init(_ windows: [LiveWindow]) {
+            self.windows = windows
+        }
+
+        func set(_ windows: [LiveWindow]) {
+            self.lock.withLock { self.windows = windows }
+        }
+
+        func get() -> [LiveWindow] {
+            self.lock.withLock { self.windows }
+        }
+    }
 
     /// Visible windows of every layer, front to back, in global display points with a top-left origin.
     @MainActor
     static func visibleWindows() -> [LiveWindow] {
+        if let liveWindowsBox { return liveWindowsBox.get() }
         if let liveWindowsOverride { return liveWindowsOverride }
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []

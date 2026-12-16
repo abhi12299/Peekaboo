@@ -354,22 +354,6 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
             if metadata?.mode == .window, let windowID = metadata?.windowInfo?.windowID,
                let id = CGWindowID(exactly: windowID)
             {
-                // A foreground click lands on whatever is on top at the point; a window capture cannot see a
-                // window that covers the target, so the target window must be the front one there.
-                // Any layer counts (a floating panel takes the click); a high-layer window that fills a display
-                // is an overlay. No window at the point fails closed.
-                if sharedPointer {
-                    let screens = DragWindowChrome.screenFrames()
-                    let front = DragWindowChrome.visibleWindows().first {
-                        $0.frame.contains(point) && !($0.layer != 0 && screens.contains($0.frame))
-                    }
-                    if front?.windowID != windowID {
-                        throw ClickToolError(
-                            "Another window covers the target at (\(Int(point.x)), \(Int(point.y))). Nothing was " +
-                                "clicked; bring the window to the front or observe again.",
-                            refusalReason: .targetUnavailable)
-                    }
-                }
                 // "Now" is the whole window (a snapshot with an ROI stored only part of it), captured at the
                 // snapshot's scale so both sides go through the same rasterization.
                 let frame = authority.context.viewport?.sourceLogicalBounds ?? metadata?.windowInfo?.bounds ?? bounds
@@ -401,6 +385,37 @@ public struct ClickTool: MCPTool, MCPWindowObservingTool {
                     "again before retrying.",
                 refusalReason: .targetUnavailable)
         }
+        // A foreground click lands on whatever is on top at the point, and a window capture cannot see a window
+        // over the target. Checked last, after the capture, so a window that moved over it meanwhile counts.
+        if sharedPointer, let windowID = await snapshot.screenshotMetadata?.windowInfo?.windowID {
+            try await self.requireFrontWindow(windowID, at: point, probe: probe)
+        }
+    }
+
+    /// The front window at `point` must be `windowID`. A window above layer 0 is skipped where it draws nothing
+    /// (alpha 0), since clicks pass through such pixels; one that fills a display is an overlay. No window at the
+    /// point, or a window that cannot be read, fails closed.
+    @MainActor
+    private func requireFrontWindow(_ windowID: Int, at point: CGPoint, probe: MCPScreenRegionProbe) async throws {
+        let covered = ClickToolError(
+            "Another window covers the target at (\(Int(point.x)), \(Int(point.y))). Nothing was clicked; bring " +
+                "the window to the front or observe again.",
+            refusalReason: .targetUnavailable)
+        let screens = DragWindowChrome.screenFrames()
+        for window in DragWindowChrome.visibleWindows() where window.frame.contains(point) {
+            if window.windowID == windowID { return }
+            if window.layer == 0 { throw covered }
+            if screens.contains(window.frame) { continue }
+            guard let id = CGWindowID(exactly: window.windowID),
+                  let image = try? await probe.windowImage(id, scale: .logical1x),
+                  let alpha = MCPScreenRegionProbe.largestAlpha(
+                      in: image,
+                      windowSize: window.frame.size,
+                      around: CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY))
+            else { throw covered }
+            if alpha > 0 { throw covered }
+        }
+        throw covered
     }
 
     /// Adds a 120x120 pt crop around the click point, taken just after the click and clipped to the window and

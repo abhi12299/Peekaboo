@@ -72,12 +72,15 @@ struct MCPTypeOCRVerifyTests {
 
     /// After typing, the current line must be the line read before typing plus exactly the typed text (or the
     /// typed text alone, as in an emptied field). Nothing is guessed about prompts: another command in front, a
-    /// comment marker, or a missing space between words fails. A caret glyph after the text is allowed.
+    /// comment marker, or a missing space between words fails. A trailing caret glyph is ignored only when the
+    /// line before typing showed the same glyph: otherwise it may be a real character.
     @Test(arguments: [
         LineCase(before: ["PS C:\\>"], after: ["PS C:\\> echo one"], typed: "echo one", matches: true),
         LineCase(before: ["C:\\>_"], after: ["C:\\>echo one_"], typed: "echo one", matches: true),
         LineCase(before: [], after: ["echo one"], typed: "echo one", matches: true),
-        LineCase(before: ["user@vdi:~$"], after: ["user@vdi:~$ echo one█"], typed: "echo one", matches: true),
+        LineCase(before: ["user@vdi:~$ █"], after: ["user@vdi:~$ echo one█"], typed: "echo one", matches: true),
+        LineCase(before: ["PS C:\\>"], after: ["PS C:\\> echo one_"], typed: "echo one", matches: false),
+        LineCase(before: ["PS C:\\>"], after: ["PS C:\\> echo one |"], typed: "echo one", matches: false),
         LineCase(before: ["PS C:\\>"], after: ["PS C:\\> echo py", "pi"], typed: "echo pypi", matches: true),
         LineCase(before: ["PS C:\\> git commit"], after: ["PS C:\\> git commit -m x"], typed: " -m x", matches: true),
         LineCase(before: ["PS C:\\>"], after: ["PS C:\\> echo two # echo one"], typed: "echo one", matches: false),

@@ -119,6 +119,31 @@ struct MCPScreenRegionProbe {
         return (image, result.metadata.windowInfo?.bounds)
     }
 
+    /// The largest alpha (0...255) in a 3x3 pt area around `point` (window points from the top-left) of a window
+    /// capture; nil when the area is outside the image.
+    nonisolated static func largestAlpha(in image: CGImage, windowSize: CGSize, around point: CGPoint) -> Int? {
+        let area = CGRect(x: point.x - 1.5, y: point.y - 1.5, width: 3, height: 3)
+        guard let cropped = Self.crop(image, windowSize: windowSize, roi: area) else { return nil }
+        let width = cropped.width
+        let height = cropped.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        return stride(from: 3, to: pixels.count, by: 4).map { Int(pixels[$0]) }.max()
+    }
+
     /// True when the image has the proportions of a window of `size` (within 2%), so a crop maps the roi right.
     nonisolated static func image(_ image: CGImage, fits size: CGSize) -> Bool {
         guard size.width > 0, size.height > 0, image.width > 0, image.height > 0 else { return false }
@@ -265,8 +290,8 @@ struct MCPScreenRegionProbe {
     /// text, or the typed text alone (an emptied field; the only form when `cleared` or when nothing was read
     /// before). Whitespace runs collapse to one space, so word boundaries count; the join between the earlier
     /// line and the text may hold one space (OCR drops a prompt's trailing space). A line the terminal wrapped is
-    /// joined from the last lines with or without a space at each break, the one place OCR cannot tell. One caret
-    /// glyph after the text is allowed.
+    /// joined from the last lines with or without a space at each break, the one place OCR cannot tell. A trailing
+    /// caret glyph is ignored only when the line before typing ended with the same glyph.
     nonisolated static func typedLineMatches(
         _ expected: String,
         before: [String]?,
@@ -276,7 +301,11 @@ struct MCPScreenRegionProbe {
         let text = Self.collapsedWhitespace(expected)
         guard !text.isEmpty else { return false }
         var accepted: Set<String> = [text]
-        if !cleared, let previous = before?.map(Self.collapsedWhitespace).last(where: { !$0.isEmpty }) {
+        let previous = before?.map(Self.collapsedWhitespace).last(where: { !$0.isEmpty })
+        // A trailing glyph counts as the caret only when the line before typing ended with it too; otherwise it
+        // may be a real character (an underscore in an argument, a pipe).
+        let caret = previous?.last.flatMap { Self.caretGlyphs.contains($0) ? $0 : nil }
+        if !cleared, let previous {
             let prefix = Self.withoutCaret(previous)
             accepted.insert(Self.collapsedWhitespace(prefix + expected))
             accepted.insert(Self.collapsedWhitespace(prefix + " " + expected))
@@ -284,7 +313,8 @@ struct MCPScreenRegionProbe {
         let lines = after.map(Self.collapsedWhitespace).filter { !$0.isEmpty }
         for count in 1...max(1, min(4, lines.count)) where count <= lines.count {
             for joined in Self.joins(Array(lines.suffix(count))) {
-                if accepted.contains(joined) || accepted.contains(Self.withoutCaret(joined)) { return true }
+                if accepted.contains(joined) { return true }
+                if let caret, joined.last == caret, accepted.contains(Self.withoutCaret(joined)) { return true }
             }
         }
         return false
