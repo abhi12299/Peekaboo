@@ -604,7 +604,7 @@ public final class ScrollService {
                 // The wheel lands under the real cursor: once the user moves it, stop instead of scrolling
                 // whatever is under it now.
                 guard let current = self.syntheticInputDriver.currentLocation(),
-                      abs(current.x - point.x) <= 0.5, abs(current.y - point.y) <= 0.5
+                      abs(current.x - point.x) <= 1, abs(current.y - point.y) <= 1
                 else { throw Self.cursorMovedDuringScroll(postedTicks: postedTicks) }
             },
             afterTick: {

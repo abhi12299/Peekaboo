@@ -425,30 +425,36 @@ extension PeekabooBridgeClient {
         }
     }
 
+    /// The longest budget a typing request gets, whatever its size or cadence.
+    static let maximumTypingRequestTimeoutSec: TimeInterval = 3600
+
     /// The host may pace typing for a remote-desktop window (TypingPacing.remoteCanvasDefault). The client cannot
-    /// see the target's kind, so it budgets for that pacing; a local target just finishes early.
+    /// see the target's kind, so it budgets for that pacing; a local target just finishes early. Computed in
+    /// floating point so no cadence or length can overflow, and capped.
     static func typeActionsRequestTimeout(
         defaultTimeoutSec: TimeInterval,
         actions: [TypeAction],
         cadence: TypingCadence) -> TimeInterval
     {
-        let keys = actions.reduce(0) { count, action in
+        let keys = Double(actions.reduce(0) { count, action in
             switch action {
             case let .text(text): count + text.count
             case .key, .clear: count + 1
             }
-        }
+        })
         let pacing = TypingPacing.remoteCanvasDefault
-        let cadenceMilliseconds = switch cadence {
-        case let .fixed(milliseconds): milliseconds
+        let cadenceMilliseconds: Double = switch cadence {
+        case let .fixed(milliseconds): Double(milliseconds)
         // Human cadence averages one character per (60 s / (wpm * 5)); allow twice that for its variation.
-        case let .human(wordsPerMinute): 2 * 60000 / max(1, wordsPerMinute * 5)
+        case let .human(wordsPerMinute): 2 * 60000 / max(1, Double(wordsPerMinute) * 5)
         }
-        // 20 ms per key covers the key hold and the modifier steps.
-        let perKeyMilliseconds = max(cadenceMilliseconds, pacing.minimumKeyDelayMilliseconds) + 20
-        let chunkPauses = keys / (pacing.chunkSize ?? max(keys, 1))
-        let estimateMilliseconds = keys * perKeyMilliseconds + chunkPauses * pacing.chunkPauseMilliseconds
-        return max(defaultTimeoutSec, Double(estimateMilliseconds) / 1000 + 5)
+        // Per key: a modifier transition before and after (15 ms each), the 15 ms key hold, and slack.
+        let perKeyMilliseconds = max(cadenceMilliseconds, Double(pacing.minimumKeyDelayMilliseconds)) + 50
+        let chunkPauses = (keys / Double(pacing.chunkSize ?? 64)).rounded(.down)
+        let estimateSeconds = (keys * perKeyMilliseconds + chunkPauses * Double(pacing.chunkPauseMilliseconds)) /
+            1000 + 5
+        guard estimateSeconds.isFinite else { return Self.maximumTypingRequestTimeoutSec }
+        return min(max(defaultTimeoutSec, estimateSeconds), max(defaultTimeoutSec, Self.maximumTypingRequestTimeoutSec))
     }
 
     private func typeActionResult(
