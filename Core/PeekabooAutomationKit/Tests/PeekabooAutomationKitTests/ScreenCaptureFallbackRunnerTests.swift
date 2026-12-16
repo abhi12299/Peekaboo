@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 import PeekabooFoundation
@@ -20,23 +21,50 @@ struct ScreenCaptureFallbackRunnerTests {
         #expect(ScreenCaptureAPIResolver.resolve(environment: disabled) == [.modern])
     }
 
-    /// The classic screencapture engine cannot exclude windows: while an overlay is on screen it refuses, so an
-    /// auto capture moves on to ScreenCaptureKit. A renderer with nothing on screen does not stop it (no pill can
-    /// appear during the capture), and live area capture stops preferring it while an overlay shows.
+    /// While an overlay is on screen, auto mode tries ScreenCaptureKit (which excludes it) first; classic stays
+    /// as the fallback. An explicit engine keeps its order.
     @Test
     @MainActor
-    func `the classic engine refuses only while an overlay is on screen`() throws {
-        try PhantomCursorEndpoint.$overlayOwnersOverride.withValue([501]) {
-            try PhantomCursorEndpoint.$onScreenOverlaysOverride.withValue([]) {
-                try ScreenCaptureService.requireClassicCaptureCanExcludeOverlays()
-            }
+    func `auto mode tries ScreenCaptureKit first while an overlay is on screen`() {
+        PhantomCursorEndpoint.$overlayOwnersOverride.withValue([501]) {
             PhantomCursorEndpoint.$onScreenOverlaysOverride.withValue([77]) {
-                #expect(throws: OperationError.self) {
-                    try ScreenCaptureService.requireClassicCaptureCanExcludeOverlays()
-                }
+                #expect(ScreenCaptureService.overlayAwareOrder([.legacy, .modern]) == [.modern, .legacy])
+                #expect(ScreenCaptureService.overlayAwareOrder([.legacy]) == [.legacy])
                 #expect(!WatchCaptureFrameProvider.overlaysAllowLegacyAreaCapture)
             }
+            PhantomCursorEndpoint.$onScreenOverlaysOverride.withValue([]) {
+                #expect(ScreenCaptureService.overlayAwareOrder([.legacy, .modern]) == [.legacy, .modern])
+            }
         }
+    }
+
+    /// Classic cannot exclude windows: with an overlay on screen it asks every renderer to hide it for a lease,
+    /// captures only once nothing is on screen, and releases them after. A renderer that does not confirm, or an
+    /// overlay still on screen, refuses the capture.
+    @Test(arguments: ClassicSuppressionCase.allCases)
+    @MainActor
+    func `classic capture suppresses overlays or refuses`(_ item: ClassicSuppressionCase) async throws {
+        let suppressor = FakeOverlaySuppressor(confirms: item != .notConfirmed)
+        let onScreen: @Sendable () -> Set<CGWindowID>? = {
+            suppressor.suppressed && item != .stillOnScreen ? [] : (item == .nothingOnScreen ? [] : [77])
+        }
+        let run: () async throws -> Void = {
+            try await PhantomCursorEndpoint.$overlayOwnersOverride.withValue([501]) {
+                try await PhantomCursorEndpoint.$onScreenOverlaysProvider.withValue(onScreen) {
+                    try await ScreenCaptureService.$overlaySuppressorOverride.withValue(suppressor) {
+                        _ = try await ScreenCaptureService.withClassicOverlayGuard { 1 }
+                    }
+                }
+            }
+        }
+
+        if item.captures {
+            try await run()
+        } else {
+            await #expect(throws: OperationError.self) { try await run() }
+        }
+        #expect(suppressor.suppressCalls == (item == .nothingOnScreen ? 0 : 1))
+        #expect(suppressor.released == (item == .suppressed || item == .stillOnScreen))
     }
 
     @Test
@@ -185,5 +213,45 @@ private final class ConfirmationRecorder {
 
     func confirm() {
         self.wasConfirmed = true
+    }
+}
+
+enum ClassicSuppressionCase: CaseIterable, Sendable {
+    case nothingOnScreen
+    case suppressed
+    case notConfirmed
+    case stillOnScreen
+
+    var captures: Bool {
+        self == .nothingOnScreen || self == .suppressed
+    }
+}
+
+final class FakeOverlaySuppressor: OverlaySuppressing, @unchecked Sendable {
+    private let lock = NSLock()
+    private let confirms: Bool
+    private var state = (suppressed: false, calls: 0, released: false)
+
+    init(confirms: Bool) {
+        self.confirms = confirms
+    }
+
+    var suppressed: Bool { self.lock.withLock { self.state.suppressed } }
+    var suppressCalls: Int { self.lock.withLock { self.state.calls } }
+    var released: Bool { self.lock.withLock { self.state.released } }
+
+    func suppress(lease _: TimeInterval) async -> [pid_t]? {
+        self.lock.withLock {
+            self.state.calls += 1
+            self.state.suppressed = self.confirms
+        }
+        return self.confirms ? [601] : nil
+    }
+
+    func release(_: [pid_t]) async {
+        self.lock.withLock {
+            self.state.released = true
+            self.state.suppressed = false
+        }
     }
 }

@@ -23,8 +23,49 @@ public enum PhantomCursorClient {
         }.value
     }
 
+    /// Asks every live renderer (all owners) to hide its overlays for at most `lease` seconds. Returns the owners
+    /// that confirmed, or nil (after releasing those) when one did not.
+    public static func suppressRenderers(lease: TimeInterval) async -> [pid_t]? {
+        await Task.detached(priority: .userInitiated) { () -> [pid_t]? in
+            guard let endpoints = PhantomCursorEndpoint.rendererEndpoints() else { return nil }
+            var confirmed: [pid_t] = []
+            let request = PhantomCursorRequest(kind: .suppressOverlays, leaseMilliseconds: Int(lease * 1000))
+            for owner in endpoints.keys.sorted() {
+                guard self.sendBlocking(request, owner: owner, timeout: 0.5, spawnIfNeeded: false) else {
+                    self.releaseBlocking(confirmed)
+                    return nil
+                }
+                confirmed.append(owner)
+            }
+            return confirmed
+        }.value
+    }
+
+    /// Lets the renderers of `owners` show their overlays again.
+    public static func releaseRenderers(_ owners: [pid_t]) async {
+        await Task.detached(priority: .userInitiated) { self.releaseBlocking(owners) }.value
+    }
+
+    private static func releaseBlocking(_ owners: [pid_t]) {
+        for owner in owners {
+            _ = self.sendBlocking(
+                PhantomCursorRequest(kind: .releaseOverlays),
+                owner: owner,
+                timeout: 0.3,
+                spawnIfNeeded: false)
+        }
+    }
+
     static func sendBlocking(_ request: PhantomCursorRequest, timeout: TimeInterval, spawnIfNeeded: Bool) -> Bool {
-        let owner = getpid()
+        self.sendBlocking(request, owner: getpid(), timeout: timeout, spawnIfNeeded: spawnIfNeeded)
+    }
+
+    static func sendBlocking(
+        _ request: PhantomCursorRequest,
+        owner: pid_t,
+        timeout: TimeInterval,
+        spawnIfNeeded: Bool) -> Bool
+    {
         let path = PhantomCursorEndpoint.socketPath(owner: owner)
         let deadline = Date().addingTimeInterval(timeout)
         // During a cool-down after a renderer failed (did not start or did not answer), spawning requests (the
@@ -51,8 +92,9 @@ public enum PhantomCursorClient {
               let line = PhantomCursorSocket.readLine(fd: fd),
               let reply = try? JSONDecoder().decode(PhantomCursorReply.self, from: line)
         else {
-            // Connected but no answer: a stuck renderer. Only an answer proves it works.
-            self.state.recordFailure()
+            // Connected but no answer: a stuck renderer. Only an answer proves it works; only a spawning request
+            // (the pill's begin) starts the cool-down, so one late short reply does not drop a pill.
+            if spawnIfNeeded { self.state.recordFailure() }
             return false
         }
         self.state.recordSuccess()

@@ -4,22 +4,52 @@ import PeekabooFoundation
 
 @MainActor
 extension ScreenCaptureService {
-    /// The classic engine shells out to `screencapture`, which cannot exclude windows. It runs under the overlay
-    /// capture lock (no pill can appear meanwhile) and refuses while a Peekaboo overlay (the activity pill or a
-    /// phantom cursor, of any process) is on screen, so an auto capture uses ScreenCaptureKit, which excludes it.
-    /// Overlays are never hidden for a capture.
-    nonisolated static func requireClassicCaptureCanExcludeOverlays() throws {
-        guard self.classicCaptureCanExcludeOverlays else {
-            throw OperationError.captureFailed(
-                reason: "The classic screencapture engine cannot exclude Peekaboo's overlay (the activity pill), " +
-                    "which is on screen. Use the ScreenCaptureKit engine, or set PEEKABOO_ACTIVITY_INDICATOR=0.")
-        }
+    /// Test seam: replaces the renderer suppression used by the classic engine.
+    @TaskLocal nonisolated static var overlaySuppressorOverride: (any OverlaySuppressing)?
+
+    /// While an overlay is on screen, auto mode tries ScreenCaptureKit (which excludes it) before the classic
+    /// engine, which would have to suppress it; an explicit engine keeps its order.
+    nonisolated static func overlayAwareOrder(_ apis: [ScreenCaptureAPI]) -> [ScreenCaptureAPI] {
+        guard apis.first == .legacy, apis.contains(.modern), !self.classicCaptureCanExcludeOverlays else { return apis }
+        return [.modern] + apis.filter { $0 != .modern }
     }
 
+    /// True while nothing of Peekaboo's overlays is on screen (and that is known).
     nonisolated static var classicCaptureCanExcludeOverlays: Bool {
         let onScreen = PhantomCursorEndpoint.liveOverlayOwnerPIDs()
             .flatMap { PhantomCursorEndpoint.onScreenOverlayWindowIDs(renderers: $0) }
         return PhantomCursorEndpoint.classicCaptureAllowed(onScreenOverlays: onScreen)
+    }
+
+    /// Runs a classic (`screencapture`) capture so no Peekaboo overlay is in it. Under the overlay capture lock no
+    /// pill can appear; an overlay already on screen is suppressed (every renderer hides it for a short lease and
+    /// confirms) and released after the image is taken. A renderer that does not confirm, an overlay still on
+    /// screen, or an unknown state refuses the capture.
+    nonisolated static func withClassicOverlayGuard<T: Sendable>(
+        _ body: () async throws -> T) async throws -> T
+    {
+        let refused = OperationError.captureFailed(
+            reason: "Peekaboo's overlay (the activity pill) could not be kept out of a classic screencapture " +
+                "capture. Use the ScreenCaptureKit engine, or set PEEKABOO_ACTIVITY_INDICATOR=0.")
+        return try await self.withOverlayCaptureLock {
+            guard let renderers = PhantomCursorEndpoint.liveOverlayOwnerPIDs(),
+                  let onScreen = PhantomCursorEndpoint.onScreenOverlayWindowIDs(renderers: renderers)
+            else { throw refused }
+            guard !onScreen.isEmpty else { return try await body() }
+            let suppressor = self.overlaySuppressorOverride ?? RendererOverlaySuppressor()
+            guard let suppressed = await suppressor.suppress(lease: 5) else { throw refused }
+            do {
+                guard PhantomCursorEndpoint.onScreenOverlayWindowIDs(renderers: renderers)?.isEmpty == true else {
+                    throw refused
+                }
+                let result = try await body()
+                await suppressor.release(suppressed)
+                return result
+            } catch {
+                await suppressor.release(suppressed)
+                throw error
+            }
+        }
     }
 
     /// Runs `body` holding the overlay capture lock shared, so no pill appears until the image is taken.
@@ -40,7 +70,7 @@ extension ScreenCaptureService {
         scale: CaptureScalePreference) async throws -> CaptureResult
     {
         let metadata: Metadata = ["displayIndex": displayIndex ?? "main"]
-        let apis = self.fallbackRunner.apis(for: Self.captureEnginePreference)
+        let apis = Self.overlayAwareOrder(self.fallbackRunner.apis(for: Self.captureEnginePreference))
         return try await self.performOperation(.screen, metadata: metadata) { correlationId in
             try await self.fallbackRunner.runCapture(
                 operationName: CaptureOperation.screen.metricName,
@@ -56,9 +86,8 @@ extension ScreenCaptureService {
                         visualizerMode: visualizerMode,
                         scale: scale)
                 case .legacy:
-                    try await Self.withOverlayCaptureLock {
-                        try Self.requireClassicCaptureCanExcludeOverlays()
-                        return try await self.legacyOperator.captureScreen(
+                    try await Self.withClassicOverlayGuard {
+                        try await self.legacyOperator.captureScreen(
                             displayIndex: displayIndex,
                             correlationId: correlationId,
                             visualizerMode: visualizerMode,
@@ -160,7 +189,7 @@ extension ScreenCaptureService {
         let metadata: Metadata = [
             "rect": "\(rect.origin.x),\(rect.origin.y) \(rect.width)x\(rect.height)",
         ]
-        let apis = self.fallbackRunner.apis(for: Self.captureEnginePreference)
+        let apis = Self.overlayAwareOrder(self.fallbackRunner.apis(for: Self.captureEnginePreference))
 
         return try await self.performOperation(.area, metadata: metadata) { correlationId in
             try await self.fallbackRunner.runCapture(
@@ -176,9 +205,8 @@ extension ScreenCaptureService {
                         correlationId: correlationId,
                         scale: scale)
                 case .legacy:
-                    try await Self.withOverlayCaptureLock {
-                        try Self.requireClassicCaptureCanExcludeOverlays()
-                        return try await self.legacyOperator.captureArea(
+                    try await Self.withClassicOverlayGuard {
+                        try await self.legacyOperator.captureArea(
                             rect,
                             correlationId: correlationId,
                             scale: scale)
@@ -275,5 +303,22 @@ extension CaptureResult {
                 viewport: self.metadata.viewport,
                 selectorResolutionProofs: self.metadata.selectorResolutionProofs),
             warning: self.warning)
+    }
+}
+
+/// Hides every renderer's overlays for a capture that cannot exclude windows, and lets them back after.
+protocol OverlaySuppressing: Sendable {
+    /// The owners whose renderers confirmed, or nil when one did not.
+    func suppress(lease: TimeInterval) async -> [pid_t]?
+    func release(_ owners: [pid_t]) async
+}
+
+struct RendererOverlaySuppressor: OverlaySuppressing {
+    func suppress(lease: TimeInterval) async -> [pid_t]? {
+        await PhantomCursorClient.suppressRenderers(lease: lease)
+    }
+
+    func release(_ owners: [pid_t]) async {
+        await PhantomCursorClient.releaseRenderers(owners)
     }
 }

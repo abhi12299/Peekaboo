@@ -115,6 +115,43 @@ struct ActivityPillTests {
 }
 
 extension ActivityPillTests {
+    /// A capture that cannot exclude windows asks the pill to step aside for a short lease: it hides at once,
+    /// stays hidden while suppressed, and comes back on release (or when the lease runs out) if actions still run.
+    @Test
+    func `a suppressed pill hides and comes back on release`() {
+        let surface = FakePillSurface()
+        let clock = ManualPillClock()
+        let pill = ActivityPillController(surface: surface, schedule: clock.schedule) { show in
+            show()
+            return true
+        }
+
+        pill.begin(id: "a", label: nil)
+        pill.suppress(for: 5)
+        #expect(surface.events.last == "hide")
+        pill.begin(id: "b", label: "Notes")
+        #expect(surface.events.last == "hide")
+
+        pill.release()
+        #expect(surface.events.last == "show Peekaboo is active · Notes")
+    }
+
+    @Test
+    func `a suppression lease runs out on its own`() {
+        let surface = FakePillSurface()
+        let clock = ManualPillClock()
+        let pill = ActivityPillController(surface: surface, schedule: clock.schedule) { show in
+            show()
+            return true
+        }
+
+        pill.begin(id: "a", label: nil)
+        pill.suppress(for: 5)
+        clock.fire(delay: 5)
+
+        #expect(surface.events.last == "show Peekaboo is active")
+    }
+
     /// A hidden pill appears only once it holds the capture lock, so it never appears during a capture; it tries
     /// again shortly while a capture runs. A pill already on screen updates its text without waiting.
     @Test
@@ -167,6 +204,25 @@ extension ActivityPillTests {
         #expect(surface.panel.contentView?.subviews.isEmpty == true)
         #expect((surface.panel.contentView?.accessibilityChildren() ?? []).isEmpty)
         #expect(!surface.panel.isVisible)
+    }
+
+    /// A suppress request hides the pill (also one made during the suppression) until the release request.
+    @Test
+    func `suppress and release requests hide and restore the pill`() {
+        let surface = FakePillSurface()
+        let renderer = PhantomCursorRenderer(makePill: {
+            ActivityPillController(surface: surface, schedule: ManualPillClock().schedule) { show in
+                show()
+                return true
+            }
+        })
+
+        renderer.handle(PhantomCursorRequest(kind: .suppressOverlays, leaseMilliseconds: 5000)) { _ in }
+        renderer.handle(PhantomCursorRequest(kind: .activityBegin, activityID: "a")) { _ in }
+        #expect(!surface.events.contains { $0.hasPrefix("show") })
+
+        renderer.handle(PhantomCursorRequest(kind: .releaseOverlays)) { _ in }
+        #expect(surface.events.last == "show Peekaboo is active")
     }
 
     /// With only the phantom cursor in use, the pill's panel is never made.

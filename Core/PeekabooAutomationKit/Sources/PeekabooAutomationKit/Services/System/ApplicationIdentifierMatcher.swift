@@ -120,10 +120,10 @@ public enum ApplicationIdentifierMatcher {
         in allCandidates: [Candidate]) throws -> Resolution?
     {
         // Peekaboo's own overlay renderer (the pill helper, a process named peekaboo) is never an app to select.
+        // The index returned is into the caller's own list.
         let renderers = PhantomCursorEndpoint.registeredRendererPIDs()
-        let candidates = renderers.isEmpty
-            ? allCandidates
-            : allCandidates.filter { !renderers.contains($0.processIdentifier) }
+        let kept = allCandidates.indices.filter { !renderers.contains(allCandidates[$0].processIdentifier) }
+        let candidates = kept.map { allCandidates[$0] }
         guard candidates.count <= self.maximumProofCandidateCount else {
             throw ResolutionError.candidateSetTooLarge(candidates.count)
         }
@@ -150,7 +150,7 @@ public enum ApplicationIdentifierMatcher {
             }
             : []
         return Resolution(
-            index: selection.index,
+            index: kept[selection.index],
             matchKind: selection.kind,
             candidateSetSHA256: digest,
             candidateCount: candidates.count,

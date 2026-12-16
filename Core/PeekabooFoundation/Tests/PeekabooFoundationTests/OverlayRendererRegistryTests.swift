@@ -24,6 +24,27 @@ struct OverlayRendererRegistryTests {
         }
     }
 
+    /// A registry read holds each lock shared for an instant; a host registering at that moment waits briefly
+    /// instead of exiting as if another host owned the lock.
+    @Test
+    func `a host registers past a registry read in progress`() throws {
+        let directory = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+
+        try PhantomCursorEndpoint.$directoryOverride.withValue(directory) {
+            let path = PhantomCursorEndpoint.hostLockPath(owner: 7003)
+            let reader = open(path, O_CREAT | O_RDWR, 0o600)
+            #expect(flock(reader, LOCK_SH | LOCK_NB) == 0)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) {
+                flock(reader, LOCK_UN)
+                close(reader)
+            }
+
+            let held = try #require(PhantomCursorEndpoint.registerRenderer(owner: 7003, pid: 4503))
+            close(held)
+        }
+    }
+
     /// A window counts as an overlay when a renderer owns it. A window titled like an overlay in another app does
     /// not hide that app; without a registry, only the peekaboo binary's untitled high-layer windows count.
     @Test(arguments: [
@@ -70,6 +91,19 @@ struct OverlayRendererRegistryTests {
             OverlayCaptureLock.end(showing)
             #expect(OverlayCaptureLock.beginCapture(timeout: 0.05) != nil)
         }
+    }
+
+    /// The registry, the capture lock and the sockets live in one fixed per-user directory, so processes with
+    /// different TMPDIR values (two MCP clients) still share them. It is private to this user.
+    @Test
+    func `the endpoint directory does not depend on TMPDIR`() {
+        let directory = PhantomCursorEndpoint.sharedDirectory
+        #expect(directory == "/tmp/peekaboo-\(getuid())/")
+        var info = stat()
+        #expect(lstat(directory, &info) == 0)
+        #expect(info.st_uid == getuid())
+        #expect(info.st_mode & 0o777 == 0o700)
+        #expect(PhantomCursorEndpoint.hostLockPath(owner: 42).hasPrefix(directory))
     }
 
     static func temporaryDirectory() throws -> String {

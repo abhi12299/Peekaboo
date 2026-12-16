@@ -23,6 +23,11 @@ public struct PhantomCursorRequest: Codable, Sendable, Equatable {
         case activityBegin
         /// Action `activityID` ended; the pill hides shortly after the last one.
         case activityEnd
+        /// Hide every overlay at once for a capture that cannot exclude windows, for at most `leaseMilliseconds`.
+        /// The reply is sent once they are hidden.
+        case suppressOverlays
+        /// The capture is done; overlays come back if their actions still run.
+        case releaseOverlays
     }
 
     public enum Click: String, Codable, Sendable {
@@ -38,6 +43,7 @@ public struct PhantomCursorRequest: Codable, Sendable, Equatable {
     public var click: Click?
     public var label: String?
     public var activityID: String?
+    public var leaseMilliseconds: Int?
 
     public init(
         kind: Kind,
@@ -45,7 +51,8 @@ public struct PhantomCursorRequest: Codable, Sendable, Equatable {
         target: CGRect? = nil,
         click: Click? = nil,
         label: String? = nil,
-        activityID: String? = nil)
+        activityID: String? = nil,
+        leaseMilliseconds: Int? = nil)
     {
         self.kind = kind
         self.x = point.map { Double($0.x) }
@@ -54,6 +61,7 @@ public struct PhantomCursorRequest: Codable, Sendable, Equatable {
         self.click = click
         self.label = label
         self.activityID = activityID
+        self.leaseMilliseconds = leaseMilliseconds
     }
 
     public var point: CGPoint? {
@@ -141,11 +149,25 @@ public enum PhantomCursorEndpoint {
     /// Test seam: the endpoint directory.
     @TaskLocal static var directoryOverride: String?
 
-    /// Per-user temporary directory; short enough for `sun_path`.
+    /// The endpoint directory: sockets, host locks (the renderer registry) and the capture lock.
     static var directory: String {
-        if let directoryOverride { return directoryOverride }
-        let path = NSTemporaryDirectory()
-        return path.hasSuffix("/") ? path : path + "/"
+        self.directoryOverride ?? self.sharedDirectory
+    }
+
+    /// One fixed directory per user, `/tmp/peekaboo-<uid>/`, so processes with different TMPDIR values (two MCP
+    /// clients) share the registry and the capture lock; short enough for `sun_path`. It must be this user's and
+    /// private (0700); otherwise the per-process temporary directory is used.
+    public static var sharedDirectory: String {
+        let path = "/tmp/peekaboo-\(getuid())"
+        _ = mkdir(path, 0o700)
+        var info = stat()
+        if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(),
+           info.st_mode & 0o077 == 0
+        {
+            return path + "/"
+        }
+        let fallback = NSTemporaryDirectory()
+        return fallback.hasSuffix("/") ? fallback : fallback + "/"
     }
 
     /// Takes the host lock for `owner` and writes the renderer's PID into it, so other processes can tell a live
@@ -153,9 +175,16 @@ public enum PhantomCursorEndpoint {
     public static func registerRenderer(owner: pid_t, pid: pid_t = getpid()) -> Int32? {
         let fd = open(self.hostLockPath(owner: owner), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return nil }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            close(fd)
-            return nil
+        // A registry read holds the lock shared for an instant; only a lock still held after a short wait means
+        // another host owns it.
+        var attempts = 0
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            attempts += 1
+            guard attempts < 20 else {
+                close(fd)
+                return nil
+            }
+            usleep(5000)
         }
         let line = Array("\(pid)\n".utf8)
         _ = ftruncate(fd, 0)
@@ -166,10 +195,16 @@ public enum PhantomCursorEndpoint {
     /// PIDs of live renderers: lock files a host holds (a stale file is free). nil when the directory cannot be
     /// read, which callers treat as unknown, never as "none".
     public static func rendererPIDs() -> Set<pid_t>? {
+        self.rendererEndpoints().map { Set($0.values) }
+    }
+
+    /// Live renderers as owner PID (whose socket they serve) to renderer PID. nil when the directory cannot be read.
+    public static func rendererEndpoints() -> [pid_t: pid_t]? {
         let prefix = "peekaboo-cursor-v\(self.protocolVersion)-"
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: self.directory) else { return nil }
-        var pids = Set<pid_t>()
+        var endpoints: [pid_t: pid_t] = [:]
         for name in names where name.hasPrefix(prefix) && name.hasSuffix(".lock") {
+            guard let owner = pid_t(name.dropFirst(prefix.count).dropLast(".lock".count)) else { continue }
             let fd = open(self.directory + name, O_RDONLY | O_CLOEXEC)
             guard fd >= 0 else { continue }
             defer { close(fd) }
@@ -183,9 +218,9 @@ public enum PhantomCursorEndpoint {
                   let text = String(bytes: buffer.prefix(count), encoding: .utf8),
                   let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0
             else { continue }
-            pids.insert(pid)
+            endpoints[owner] = pid
         }
-        return pids
+        return endpoints
     }
 
     public static func socketPath(owner: pid_t) -> String {
@@ -198,6 +233,8 @@ public enum PhantomCursorEndpoint {
 
     /// Test seam: the on-screen overlay windows.
     @TaskLocal public static var onScreenOverlaysOverride: Set<CGWindowID>?
+    /// Test seam: the on-screen overlay windows, read each time (they change while a test runs).
+    @TaskLocal public static var onScreenOverlaysProvider: (@Sendable () -> Set<CGWindowID>?)?
 
     /// Test seam: the owners of on-screen overlay windows.
     @TaskLocal public static var onScreenOverlayOwnersOverride: Set<pid_t>?
@@ -212,6 +249,7 @@ public enum PhantomCursorEndpoint {
 
     /// On-screen overlay windows of the given renderers (all owners). nil when the window list cannot be read.
     public static func onScreenOverlayWindowIDs(renderers: Set<pid_t>) -> Set<CGWindowID>? {
+        if let onScreenOverlaysProvider { return onScreenOverlaysProvider() }
         if let onScreenOverlaysOverride { return onScreenOverlaysOverride }
         guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
         else { return nil }
@@ -225,8 +263,10 @@ public enum PhantomCursorEndpoint {
     /// directory), the peekaboo binary's overlay windows. nil when this cannot be known.
     public static func liveOverlayOwnerPIDs() -> Set<pid_t>? {
         if let overlayOwnersOverride { return overlayOwnersOverride }
-        guard let registered = self.rendererPIDs() else { return nil }
-        let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+        guard let registered = self.rendererPIDs(), let windows = CGWindowListCopyWindowInfo(
+            [.optionAll],
+            kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
         return registered.union(self.overlayOwnerPIDs(in: windows, renderers: registered))
     }
 

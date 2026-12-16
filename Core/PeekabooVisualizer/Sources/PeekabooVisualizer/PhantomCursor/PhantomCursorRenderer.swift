@@ -91,8 +91,14 @@ final class PhantomCursorRenderer {
         if let madePill { return madePill }
         let pill = self.makePill()
         self.madePill = pill
+        // A pill made during a suppression stays hidden for the rest of it.
+        if let suppressedUntil, suppressedUntil > Date() {
+            pill.suppress(for: suppressedUntil.timeIntervalSinceNow)
+        }
         return pill
     }
+
+    private var suppressedUntil: Date?
 
     /// True while an action is running, so the host does not exit under it. Never makes the pill.
     var isPillActive: Bool {
@@ -127,12 +133,28 @@ final class PhantomCursorRenderer {
 
     func handle(_ request: PhantomCursorRequest, reply: @escaping @Sendable (PhantomCursorReply) -> Void) {
         self.lastActivity = Date()
+        // While a capture has overlays suppressed, the cursor does not draw (it would appear in the image).
+        if request.kind == .move || request.kind == .click, let suppressedUntil, suppressedUntil > Date() {
+            reply(PhantomCursorReply(ok: true))
+            return
+        }
         switch request.kind {
         case .ping:
             reply(PhantomCursorReply(ok: true))
         case .activityBegin:
             // The pill appears under the capture lock (never during a capture); a capture excludes it after.
             self.pill.begin(id: request.activityID ?? "", label: request.label)
+            reply(PhantomCursorReply(ok: true))
+        case .suppressOverlays:
+            // A capture that cannot exclude windows: hide everything now, reply once hidden.
+            let lease = min(max(Double(request.leaseMilliseconds ?? 5000) / 1000, 0.1), 10)
+            self.suppressedUntil = Date().addingTimeInterval(lease)
+            self.hide()
+            self.madePill?.suppress(for: lease)
+            reply(PhantomCursorReply(ok: true))
+        case .releaseOverlays:
+            self.suppressedUntil = nil
+            self.madePill?.release()
             reply(PhantomCursorReply(ok: true))
         case .activityEnd:
             self.madePill?.end(id: request.activityID ?? "")

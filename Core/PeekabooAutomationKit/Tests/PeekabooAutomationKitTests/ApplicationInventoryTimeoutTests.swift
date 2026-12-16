@@ -1432,3 +1432,23 @@ extension Duration {
         return TimeInterval(components.seconds) + TimeInterval(components.attoseconds) / 1e18
     }
 }
+
+/// Callers index their own, unfiltered candidate list with the resolution's index: leaving the overlay renderer
+/// out must not shift it.
+struct ApplicationMatcherRendererIndexTests {
+    @Test
+    func `the resolution index points into the caller's list past a renderer`() throws {
+        let renderer = ApplicationIdentifierMatcher.Candidate(
+            processIdentifier: 40030, bundleIdentifier: nil, name: "peekaboo")
+        let notes = ApplicationIdentifierMatcher.Candidate(
+            processIdentifier: 40031, bundleIdentifier: "com.apple.Notes", name: "Notes", isRegularApplication: true)
+        let safari = ApplicationIdentifierMatcher.Candidate(
+            processIdentifier: 40032, bundleIdentifier: "com.apple.Safari", name: "Safari", isRegularApplication: true)
+
+        let resolution = try PhantomCursorEndpoint.$overlayOwnersOverride.withValue([40030]) {
+            try ApplicationIdentifierMatcher.resolution(for: "Safari", in: [renderer, notes, safari])
+        }
+
+        #expect(resolution?.index == 2)
+    }
+}

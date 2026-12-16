@@ -51,6 +51,7 @@ final class ActivityPillController {
     private let gate: ShowGate
     private var isShown = false
     private var showRetryWork: Cancellation?
+    private var suppression: Cancellation?
     private var actions: [String: Action] = [:]
     private var nextOrder = 0
     private var hideWork: Cancellation?
@@ -90,6 +91,7 @@ final class ActivityPillController {
     /// Shows the current text. A pill on screen updates at once; a hidden one appears only under the capture lock
     /// (never during a capture) and tries again shortly while a capture runs.
     private func present() {
+        guard self.suppression == nil else { return }
         guard !self.isShown else {
             self.surface.show(text: self.text)
             return
@@ -107,6 +109,28 @@ final class ActivityPillController {
                 self.present()
             }
         }
+    }
+
+    /// Hides the pill at once for a capture that cannot exclude windows, for at most `lease` seconds; it stays
+    /// hidden until ``release()`` or the lease ends, then comes back if actions still run.
+    func suppress(for lease: TimeInterval) {
+        self.suppression?.cancel()
+        self.suppression = self.schedule(lease) { [weak self] in
+            self?.release()
+        }
+        self.showRetryWork?.cancel()
+        self.showRetryWork = nil
+        if self.isShown {
+            self.isShown = false
+            self.surface.hide()
+        }
+    }
+
+    func release() {
+        guard let suppression else { return }
+        suppression.cancel()
+        self.suppression = nil
+        if self.isRunning { self.present() }
     }
 
     /// Ends action `id`; an unknown or already expired ID changes nothing.
