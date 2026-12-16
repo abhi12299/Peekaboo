@@ -26,7 +26,10 @@ public enum PhantomCursorHost {
 
         let renderer = PhantomCursorRenderer()
         let socketPath = PhantomCursorEndpoint.socketPath(owner: owner)
-        let lifecycle = Lifecycle(socketPath: socketPath, lockPath: PhantomCursorEndpoint.hostLockPath(owner: owner))
+        let lifecycle = Lifecycle(
+            socketPath: socketPath,
+            lockPath: PhantomCursorEndpoint.hostLockPath(owner: owner),
+            keepAlive: { renderer.isPillActive })
         let server = SocketServer(path: socketPath, renderer: renderer, lifecycle: lifecycle)
         guard server.start() else { exit(EX_UNAVAILABLE) }
         lifecycle.watchOwner(owner)
@@ -43,10 +46,12 @@ public enum PhantomCursorHost {
         private var idleWork: DispatchWorkItem?
         private var ownerSource: (any DispatchSourceProcess)?
         private var ownerGone = false
+        private let keepAlive: @MainActor () -> Bool
 
-        init(socketPath: String, lockPath: String) {
+        init(socketPath: String, lockPath: String, keepAlive: @escaping @MainActor () -> Bool = { false }) {
             self.socketPath = socketPath
             self.lockPath = lockPath
+            self.keepAlive = keepAlive
         }
 
         /// Called for every request; postpones the idle exit.
@@ -54,7 +59,15 @@ public enum PhantomCursorHost {
             self.idleWork?.cancel()
             let delay = self.ownerGone ? PhantomCursorHost.ownerGoneGrace : PhantomCursorHost.idleExit
             let work = DispatchWorkItem { [weak self] in
-                MainActor.assumeIsolated { self?.terminate() }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // A long action (typing a script) sends no requests while it runs; stay up for its pill.
+                    if !self.ownerGone, self.keepAlive() {
+                        self.noteActivity()
+                    } else {
+                        self.terminate()
+                    }
+                }
             }
             self.idleWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)

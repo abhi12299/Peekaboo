@@ -340,10 +340,12 @@ extension MCPToolContext {
         tool: any MCPTool,
         arguments: ToolArguments) async throws -> ToolResponse
     {
-        guard let observing = tool as? any MCPWindowObservingTool else {
-            return try await self.executeWithoutObservation(tool: tool, arguments: arguments)
+        try await MCPActivityIndicator.around(toolName: tool.name, arguments: arguments) {
+            guard let observing = tool as? any MCPWindowObservingTool else {
+                return try await self.executeWithoutObservation(tool: tool, arguments: arguments)
+            }
+            return try await observing.actionObservation.execute(tool: tool, arguments: arguments, context: self)
         }
-        return try await observing.actionObservation.execute(tool: tool, arguments: arguments, context: self)
     }
 
     /// Runs `tool` alone; `batch` runs its steps this way and observes once after the last one.

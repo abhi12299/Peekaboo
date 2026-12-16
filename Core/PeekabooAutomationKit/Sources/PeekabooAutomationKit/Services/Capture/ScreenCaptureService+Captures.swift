@@ -5,10 +5,12 @@ import PeekabooFoundation
 @MainActor
 extension ScreenCaptureService {
     /// The classic engine shells out to `screencapture`, which cannot exclude windows, so this process's own
-    /// phantom cursor is hidden first (it reappears on the next action). ScreenCaptureKit captures exclude
-    /// every live cursor window as well. Costs one window-list read when no cursor is on screen.
+    /// overlays (phantom cursor, activity pill) are hidden first; they reappear on the next action.
+    /// ScreenCaptureKit captures exclude every live overlay window as well. Costs one window-list read.
     static func hidePhantomCursorBeforeDesktopCapture() async {
-        guard PhantomCursorEndpoint.isEnabled(), !PhantomCursorEndpoint.liveOverlayWindowIDs().isEmpty else { return }
+        guard PhantomCursorEndpoint.shouldHideOverlaysBeforeSystemCapture(
+            liveOverlayCount: PhantomCursorEndpoint.liveOverlayWindowIDs().count)
+        else { return }
         await PhantomCursorClient.send(PhantomCursorRequest(kind: .hide), timeout: 0.2, spawnIfNeeded: false)
     }
 
@@ -19,7 +21,6 @@ extension ScreenCaptureService {
     {
         let metadata: Metadata = ["displayIndex": displayIndex ?? "main"]
         let apis = self.fallbackRunner.apis(for: Self.captureEnginePreference)
-        await Self.hidePhantomCursorBeforeDesktopCapture()
         return try await self.performOperation(.screen, metadata: metadata) { correlationId in
             try await self.fallbackRunner.runCapture(
                 operationName: CaptureOperation.screen.metricName,
@@ -29,13 +30,15 @@ extension ScreenCaptureService {
             { api in
                 switch api {
                 case .modern:
-                    try await self.modernOperator.captureScreen(
+                    return try await self.modernOperator.captureScreen(
                         displayIndex: displayIndex,
                         correlationId: correlationId,
                         visualizerMode: visualizerMode,
                         scale: scale)
                 case .legacy:
-                    try await self.legacyOperator.captureScreen(
+                    // Only the system screencapture tool cannot exclude overlays; ScreenCaptureKit excludes them.
+                    await Self.hidePhantomCursorBeforeDesktopCapture()
+                    return try await self.legacyOperator.captureScreen(
                         displayIndex: displayIndex,
                         correlationId: correlationId,
                         visualizerMode: visualizerMode,
@@ -137,7 +140,6 @@ extension ScreenCaptureService {
             "rect": "\(rect.origin.x),\(rect.origin.y) \(rect.width)x\(rect.height)",
         ]
         let apis = self.fallbackRunner.apis(for: Self.captureEnginePreference)
-        await Self.hidePhantomCursorBeforeDesktopCapture()
 
         return try await self.performOperation(.area, metadata: metadata) { correlationId in
             try await self.fallbackRunner.runCapture(
@@ -148,12 +150,13 @@ extension ScreenCaptureService {
             { api in
                 switch api {
                 case .modern:
-                    try await self.modernOperator.captureArea(
+                    return try await self.modernOperator.captureArea(
                         rect,
                         correlationId: correlationId,
                         scale: scale)
                 case .legacy:
-                    try await self.legacyOperator.captureArea(
+                    await Self.hidePhantomCursorBeforeDesktopCapture()
+                    return try await self.legacyOperator.captureArea(
                         rect,
                         correlationId: correlationId,
                         scale: scale)

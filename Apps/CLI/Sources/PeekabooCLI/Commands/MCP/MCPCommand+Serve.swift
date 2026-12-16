@@ -110,6 +110,7 @@ extension MCPCommand {
                     toolContext: toolContext,
                     browserHandoff: browserHandoff
                 )
+                MCPActivityIndicator.installForThisProcess()
                 try await Self.serveWithSignalCancellation(
                     state: signalState,
                     server: server,

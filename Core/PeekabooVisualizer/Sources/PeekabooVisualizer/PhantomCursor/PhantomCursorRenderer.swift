@@ -85,6 +85,15 @@ final class PhantomCursorRenderer {
 
     private(set) var lastActivity = Date()
 
+    private lazy var pill = ActivityPillController(
+        surface: ActivityPillPanelSurface(),
+        schedule: ActivityPillController.dispatchSchedule)
+
+    /// True while an action is running, so the host does not exit under it.
+    var isPillActive: Bool {
+        self.pill.isRunning
+    }
+
     private struct Motion {
         let path: PhantomCursorHandPath
         let startedAt: CFTimeInterval
@@ -113,8 +122,16 @@ final class PhantomCursorRenderer {
         switch request.kind {
         case .ping:
             reply(PhantomCursorReply(ok: true))
+        case .activityBegin:
+            // The pill is ordered in before the reply, so a capture that follows already sees and excludes it.
+            self.pill.begin(label: request.label)
+            reply(PhantomCursorReply(ok: true))
+        case .activityEnd:
+            self.pill.end()
+            reply(PhantomCursorReply(ok: true))
         case .hide:
             self.hide()
+            self.pill.hideNow()
             reply(PhantomCursorReply(ok: true))
         case .move:
             guard let point = request.point else {

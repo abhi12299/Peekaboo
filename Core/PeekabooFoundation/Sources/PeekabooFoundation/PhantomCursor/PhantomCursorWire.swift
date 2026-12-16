@@ -17,6 +17,11 @@ public struct PhantomCursorRequest: Codable, Sendable, Equatable {
         /// Hide the cursor, for example while the real pointer is driven in the foreground.
         case hide
         case ping
+        /// An action that reads or drives the desktop started; show the activity pill. `label` names the target
+        /// app. The reply is sent once the pill is on screen.
+        case activityBegin
+        /// That action ended; the pill hides shortly after the last one.
+        case activityEnd
     }
 
     public enum Click: String, Codable, Sendable {
@@ -83,7 +88,7 @@ public struct PhantomCursorReply: Codable, Sendable, Equatable {
 
 public enum PhantomCursorEndpoint {
     /// Bumped when the wire format changes so an old renderer is never reused by a newer client.
-    public static let protocolVersion = 1
+    public static let protocolVersion = 2
     /// argv[1] that turns the `peekaboo` binary into a renderer host; argv[2] is the owner PID.
     public static let hostArgument = "__phantom-cursor-host"
     /// Title shared by every renderer window, so captures can exclude them.
@@ -107,6 +112,16 @@ public enum PhantomCursorEndpoint {
         return String(label.prefix(48))
     }
 
+    /// The system `screencapture` tool cannot exclude windows, so live overlays are hidden before it runs
+    /// whenever this process may show one: the phantom cursor (opt-in) or the activity pill (on by default).
+    public static func shouldHideOverlaysBeforeSystemCapture(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        liveOverlayCount: Int) -> Bool
+    {
+        guard liveOverlayCount > 0 else { return false }
+        return self.isEnabled(environment) || ActivityIndicatorEndpoint.isEnabled(environment)
+    }
+
     /// Per-user temporary directory; short enough for `sun_path`.
     static var directory: String {
         let path = NSTemporaryDirectory()
@@ -126,6 +141,11 @@ public enum PhantomCursorEndpoint {
     public static func liveOverlayWindowIDs() -> Set<CGWindowID> {
         guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
         else { return [] }
+        return self.overlayWindowIDs(in: windows)
+    }
+
+    /// IDs of the windows titled as Peekaboo overlays (phantom cursor and activity pill) in a window list.
+    public static func overlayWindowIDs(in windows: [[String: Any]]) -> Set<CGWindowID> {
         var ids = Set<CGWindowID>()
         for window in windows where (window[kCGWindowName as String] as? String) == self.windowTitle {
             if let number = window[kCGWindowNumber as String] as? NSNumber {
@@ -133,6 +153,21 @@ public enum PhantomCursorEndpoint {
             }
         }
         return ids
+    }
+}
+
+/// The activity pill: a small "Peekaboo is active" label at the top of the screen while an action runs. It is
+/// drawn by the same renderer process as the phantom cursor, in a window with the shared overlay title, so every
+/// capture path that excludes the cursor excludes the pill too.
+public enum ActivityIndicatorEndpoint {
+    public static let enableVariable = "PEEKABOO_ACTIVITY_INDICATOR"
+
+    /// On by default; "0", "false", "no" or "off" turn it off.
+    public static func isEnabled(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        switch environment[self.enableVariable]?.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "0", "false", "no", "off": false
+        default: true
+        }
     }
 }
 

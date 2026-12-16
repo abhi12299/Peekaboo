@@ -163,6 +163,16 @@ Keyboard input and remote desktops:
 - `PEEKABOO_REMOTE_CANVAS_BUNDLE_IDS`: comma-separated bundle IDs to treat as remote-desktop clients, in addition
   to the built-in list.
 
+Activity indicator:
+
+- While `peekaboo mcp` runs a tool that reads or drives the desktop (see, image, capture, click, type, press,
+  paste, scroll, drag, ...), a small "Peekaboo is active · <app>" pill shows at the top centre of the main screen.
+  It hides 1.5 s after the last action. It takes no focus, lets clicks through, shows on every Space and over
+  full-screen apps, and is drawn by the same hidden helper process as the phantom cursor. Peekaboo's own
+  screenshots exclude it (ScreenCaptureKit captures leave it out; the system `screencapture` fallback hides it
+  first).
+- `PEEKABOO_ACTIVITY_INDICATOR=0`: turn the pill off.
+
 ## Verify client setup
 
 Run the server manually first:
