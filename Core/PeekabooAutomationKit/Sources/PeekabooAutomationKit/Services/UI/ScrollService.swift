@@ -592,6 +592,7 @@ public final class ScrollService {
         }
         try await Task.sleep(for: .milliseconds(50))
         let (deltaX, deltaY) = self.getScrollDeltas(for: request.direction)
+        var postedTicks = 0
         let ticks = try await self.performScroll(
             ScrollExecutionContext(
                 startingPoint: point,
@@ -599,7 +600,17 @@ public final class ScrollService {
                 amount: request.amount,
                 smooth: request.smooth,
                 delay: request.delay),
-            afterTick: { activityToken = activityToken.afterScrollInput() })
+            beforeTick: {
+                // The wheel lands under the real cursor: once the user moves it, stop instead of scrolling
+                // whatever is under it now.
+                guard let current = self.syntheticInputDriver.currentLocation(),
+                      abs(current.x - point.x) <= 0.5, abs(current.y - point.y) <= 0.5
+                else { throw Self.cursorMovedDuringScroll(postedTicks: postedTicks) }
+            },
+            afterTick: {
+                postedTicks += 1
+                activityToken = activityToken.afterScrollInput()
+            })
         // A receiver that reads the pointer late (a remote canvas) must see the last tick before the restore.
         try? await Task.sleep(for: .milliseconds(50))
         return ticks
@@ -657,8 +668,25 @@ public final class ScrollService {
             snapshots: self.snapshotManager)
     }
 
+    private static func cursorMovedDuringScroll(postedTicks: Int) -> DesktopActionFailure {
+        let delivery = DesktopActionOutcome.Delivery(mechanism: .globalEvents, mode: .foreground)
+        guard postedTicks > 0 else {
+            return .preDispatchRefusal(
+                reason: .targetUnavailable,
+                message: "The pointer was moved away from the scroll point before the first wheel event; " +
+                    "nothing was scrolled.",
+                hint: "Retry when the pointer is free.")
+        }
+        return .partial(
+            delivery: delivery,
+            unitCount: .init(postedTicks),
+            message: "The pointer was moved away from the scroll point; stopped after \(postedTicks) wheel event(s).",
+            hint: "Observe the target before scrolling again.")
+    }
+
     private func performScroll(
         _ context: ScrollExecutionContext,
+        beforeTick: () throws -> Void = {},
         afterTick: () -> Void = {}) async throws -> Int
     {
         let absoluteAmount = abs(context.amount)
@@ -668,6 +696,7 @@ public final class ScrollService {
         self.logger.debug("Scrolling \(tickCount, privacy: .public) ticks of size \(tickSize, privacy: .public)")
 
         for tick in 0..<tickCount {
+            try beforeTick()
             try self.postScrollTick(context: context, tickSize: tickSize)
             afterTick()
             if tick < tickCount - 1 {

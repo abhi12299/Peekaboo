@@ -23,6 +23,13 @@ struct PeekabooBridgeHeldPointerLifecycleTests {
             defaultTimeoutSec: 30, durationMilliseconds: 10000) == 30)
     }
 
+    /// The host also waits hold_ms after the press and settle_ms before the release.
+    @Test
+    func `drag transport budget includes the hold and settle pauses`() {
+        #expect(PeekabooBridgeClient.exactWindowDragRequestTimeout(
+            defaultTimeoutSec: 10, durationMilliseconds: 10000, pauseMilliseconds: 10000) == 23)
+    }
+
     @Test(arguments: [38, 39], [false, true])
     func `one shot drag is separately gated and carries exact signed count`(
         minor: Int,
@@ -428,7 +435,7 @@ struct PeekabooBridgeHeldPointerLifecycleTests {
     }
 
     @Test
-    func `held lifecycle requires the exact negotiated session capability`() async throws {
+    func `held lifecycle requires the exact negotiated session capability`() async {
         let fixture = await self.makeHost(protocolVersion: PeekabooBridgeConstants.protocolVersion)
         let owner = ExactWindowHeldPointerOwner()
         let receipt = ExactWindowHeldPointerReceipt(

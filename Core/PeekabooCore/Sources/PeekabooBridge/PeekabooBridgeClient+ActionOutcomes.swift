@@ -70,8 +70,7 @@ extension PeekabooBridgeClient {
             clickType: clickType,
             snapshotId: snapshotId,
             expectedProcessIdentity: expectedProcessIdentity,
-            allowsAccessibilityValueDelivery:
-            self.targetedClickAccessibilityValueDeliveryEnabled ? true : nil)
+            allowsAccessibilityValueDelivery: self.targetedClickAccessibilityValueDeliveryEnabled ? true : nil)
     }
 
     public func clickWithOutcome(
@@ -119,8 +118,7 @@ extension PeekabooBridgeClient {
             clickType: clickType,
             snapshotId: snapshotId,
             windowEvidence: ExactWindowClickEvidence(identity: expectedWindowIdentity, bounds: expectedWindowBounds),
-            allowsAccessibilityValueDelivery:
-            self.targetedClickAccessibilityValueDeliveryEnabled ? true : nil)
+            allowsAccessibilityValueDelivery: self.targetedClickAccessibilityValueDeliveryEnabled ? true : nil)
     }
 
     public func clickWithOutcome(
@@ -427,16 +425,54 @@ extension PeekabooBridgeClient {
         }
     }
 
+    /// The host may pace typing for a remote-desktop window (TypingPacing.remoteCanvasDefault). The client cannot
+    /// see the target's kind, so it budgets for that pacing; a local target just finishes early.
+    static func typeActionsRequestTimeout(
+        defaultTimeoutSec: TimeInterval,
+        actions: [TypeAction],
+        cadence: TypingCadence) -> TimeInterval
+    {
+        let keys = actions.reduce(0) { count, action in
+            switch action {
+            case let .text(text): count + text.count
+            case .key, .clear: count + 1
+            }
+        }
+        let pacing = TypingPacing.remoteCanvasDefault
+        let cadenceMilliseconds = switch cadence {
+        case let .fixed(milliseconds): milliseconds
+        // Human cadence averages one character per (60 s / (wpm * 5)); allow twice that for its variation.
+        case let .human(wordsPerMinute): 2 * 60000 / max(1, wordsPerMinute * 5)
+        }
+        // 20 ms per key covers the key hold and the modifier steps.
+        let perKeyMilliseconds = max(cadenceMilliseconds, pacing.minimumKeyDelayMilliseconds) + 20
+        let chunkPauses = keys / (pacing.chunkSize ?? max(keys, 1))
+        let estimateMilliseconds = keys * perKeyMilliseconds + chunkPauses * pacing.chunkPauseMilliseconds
+        return max(defaultTimeoutSec, Double(estimateMilliseconds) / 1000 + 5)
+    }
+
     private func typeActionResult(
         for request: PeekabooBridgeRequest,
         requiresTargetIdentity: Bool = false,
         operationReceiptRequirement: PeekabooBridgeOperationReceiptRequirement = .whenAvailable) async throws
         -> UIAutomationActionResult<TypeResult>
     {
-        try await self.actionResult(
+        let typing: (actions: [TypeAction], cadence: TypingCadence)? = switch request {
+        case let .typeActions(payload): (payload.actions, payload.cadence)
+        case let .targetedTypeActions(payload): (payload.actions, payload.cadence)
+        case let .exactWindowTargetedTypeActions(payload): (payload.actions, payload.cadence)
+        default: nil
+        }
+        return try await self.actionResult(
             for: request,
             expectedResponse: "type actions",
             requiresTargetIdentity: requiresTargetIdentity,
+            timeoutSec: typing.map {
+                Self.typeActionsRequestTimeout(
+                    defaultTimeoutSec: self.requestTimeoutSec,
+                    actions: $0.actions,
+                    cadence: $0.cadence)
+            },
             operationReceiptRequirement: operationReceiptRequirement)
         { response in
             guard case let .typeResult(result) = response else { return nil }

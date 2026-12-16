@@ -56,8 +56,8 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
                     default: false),
                 "method": SchemaBuilder.string(
                     description: "Optional. wheel (default) or keys. keys presses Page Up/Page Down (arrows for " +
-                        "left/right) amount times (one page each) in the focused window, or in the app/window " +
-                        "target after focusing it; requires foreground=true. Use it for remote-desktop windows, " +
+                        "left/right) amount times (one page each) in the focused window; requires foreground=true; " +
+                        "focus the window first (no on, coords or snapshot). Use it for remote-desktop windows, " +
                         "where wheel events may not reach the remote page.",
                     enum: ["wheel", "keys"]),
                 MCPActionObservation.argumentName: MCPActionObservation.schemaProperty,
@@ -103,7 +103,10 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
         guard arguments.getBool("foreground") == true else {
             throw ScrollToolValidationError("method=keys sends key presses to the focused window; set foreground=true.")
         }
-        for key in ["on", "coords", "smooth"] where arguments.getValue(for: key) != nil {
+        // Keys go to the frontmost window; a selector for another window cannot be honoured, so refuse it.
+        for key in ["on", "coords", "smooth", "snapshot", "coordinate_reference", "coordinate_space"]
+            where arguments.getValue(for: key) != nil
+        {
             throw ScrollToolValidationError("method=keys cannot be combined with \(key); focus the window first.")
         }
         guard let rawDirection = arguments.getString("direction"),
@@ -121,16 +124,13 @@ public struct ScrollTool: MCPTool, MCPWindowObservingTool {
         }
         // The press tool owns the key-sequence outcome contract: a refused or partial key stops the sequence and
         // keeps its dispatch evidence. Page keys cannot be confirmed, so a dispatched key counts as done.
-        var pressArguments: [String: Value] = try [
+        let pressArguments: [String: Value] = try [
             "keys": .array([.string(key)]),
             "count": .int(amount),
             "delay": .int(arguments.validatedInt("delay") ?? 0),
             "accept_dispatched": .bool(true),
             "foreground": .bool(true),
         ]
-        for name in ["app", "pid", "window_id", "window_title", "window_index"] {
-            if let value = arguments.getValue(for: name) { pressArguments[name] = value }
-        }
         let response = try await PressTool(context: self.context)
             .execute(arguments: ToolArguments(value: .object(pressArguments)))
         var meta = response.meta?.objectValue ?? [:]

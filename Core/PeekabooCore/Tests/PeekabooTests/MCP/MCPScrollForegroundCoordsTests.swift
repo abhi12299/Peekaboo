@@ -80,6 +80,24 @@ struct MCPScrollForegroundCoordsTests {
         #expect(automation.uiAutomationOutcomeScript.callCount(for: .hotkey) == 0)
     }
 
+    /// Keys go to the frontmost window, so a selector naming another window must be refused, not dropped.
+    @Test(arguments: ["snapshot", "coordinate_reference", "coordinate_space"])
+    func `keys method refuses window selectors it cannot honour`(selector: String) async throws {
+        let automation = StubAutomationService()
+        let context = await MCPToolTestHelpers.makeContext(automation: automation)
+
+        let response = try await ScrollTool(context: context).execute(arguments: ToolArguments(raw: [
+            "direction": "down",
+            "amount": 1,
+            "method": "keys",
+            "foreground": true,
+            selector: "ps1_0123456789abcdef0123456789abcdef",
+        ]))
+
+        #expect(response.isError)
+        #expect(automation.uiAutomationOutcomeScript.callCount(for: .hotkey) == 0)
+    }
+
     @Test
     func `keys method requires foreground`() async throws {
         let automation = HotkeyCountingAutomation(accessibilityGranted: true)

@@ -11,16 +11,19 @@ extension PeekabooBridgeClient {
             requiresTargetIdentity: true,
             timeoutSec: Self.exactWindowDragRequestTimeout(
                 defaultTimeoutSec: self.requestTimeoutSec,
-                durationMilliseconds: request.durationMilliseconds),
+                durationMilliseconds: request.durationMilliseconds,
+                pauseMilliseconds: (request.holdMilliseconds ?? 0) + (request.settleMilliseconds ?? 0)),
             operationReceiptRequirement: .required)
     }
 
     static func exactWindowDragRequestTimeout(
         defaultTimeoutSec: TimeInterval,
-        durationMilliseconds: Int) -> TimeInterval
+        durationMilliseconds: Int,
+        pauseMilliseconds: Int = 0) -> TimeInterval
     {
-        // One total transport budget, including queue/admission; it does not restart at mouse-down.
-        max(defaultTimeoutSec, Double(durationMilliseconds) / 1000 + 3)
+        // One total transport budget, including queue/admission; it does not restart at mouse-down. The hold and
+        // settle pauses run inside it; their defaults (at most 400 ms) fit in the 3 s headroom.
+        max(defaultTimeoutSec, Double(durationMilliseconds + pauseMilliseconds) / 1000 + 3)
     }
 
     public func createExactWindowHeldPointerOwner() async throws -> ExactWindowHeldPointerOwner {

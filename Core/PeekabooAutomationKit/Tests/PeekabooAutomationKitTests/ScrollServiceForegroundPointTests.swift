@@ -31,6 +31,29 @@ struct ScrollServiceForegroundPointTests {
         #expect(result.outcome.delivery == .init(mechanism: .globalEvents, mode: .foreground))
     }
 
+    /// The wheel goes where the real cursor is. If the user moves it, the remaining ticks would land elsewhere:
+    /// stop, report the ticks already sent, and leave the user's cursor where they put it.
+    @Test
+    func `an aimed scroll stops when the user moves the cursor`() async throws {
+        let driver = CursorTrackingScrollDriver(cursor: CGPoint(x: 5, y: 5))
+        driver.userMovesCursorAfterScrolls = 1
+        let target = CGPoint(x: 400, y: 300)
+
+        do {
+            _ = try await ScrollService(syntheticInputDriver: driver).scroll(ScrollRequest(
+                direction: .down,
+                amount: 3,
+                point: target,
+                foreground: true))
+            Issue.record("Expected the scroll to stop")
+        } catch let failure as DesktopActionFailure {
+            #expect(failure.outcome.state == .partial)
+            #expect(failure.outcome.dispatchState.unitCount?.rawValue == 1)
+        }
+
+        #expect(driver.events == [.move(target), .scroll(at: target)])
+    }
+
     /// Cancelled while it waits at the point: the cursor still goes back.
     @Test
     func `a cancelled aimed scroll still restores the cursor`() async {
@@ -63,6 +86,9 @@ final class CursorTrackingScrollDriver: SyntheticInputDriving {
     /// Counts this driver's own moves and wheel events, as the session counters do on a real Mac.
     private var activity = SharedInputActivityToken.trackedZero
     var cancelsCurrentTaskOnMove = false
+    /// Simulates the user moving the mouse after this many wheel events.
+    var userMovesCursorAfterScrolls: Int?
+    private var scrollCount = 0
 
     init(cursor: CGPoint) {
         self.cursor = cursor
@@ -88,6 +114,11 @@ final class CursorTrackingScrollDriver: SyntheticInputDriving {
     func scroll(deltaX _: Double, deltaY _: Double, at point: CGPoint?) throws {
         self.events.append(.scroll(at: point))
         self.activity = self.activity.afterScrollInput()
+        self.scrollCount += 1
+        if self.scrollCount == self.userMovesCursorAfterScrolls {
+            self.cursor = CGPoint(x: 900, y: 900)
+            self.activity = self.activity.afterMouseMove()
+        }
     }
 
     func click(at _: CGPoint, button _: MouseButton, count _: Int) throws -> DesktopActionOutcome {
