@@ -200,9 +200,10 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         static let topGap: CGFloat = 6
         /// Clear room around the pill inside the panel for the spring's overshoot.
         static let margin: CGFloat = 12
-        static let eyes = CGSize(width: 14, height: 9)
-        static let eye = CGSize(width: 4, height: 9)
-        static let eyeGap: CGFloat = 8
+        static let eye: CGFloat = 8
+        static let eyeSpacing: CGFloat = 4.5
+        static let eyes = CGSize(width: eye * 2 + eyeSpacing, height: eye)
+        static let eyeGap: CGFloat = 7
     }
 
     let panel = ActivityPillPanelSurface.makePanel()
@@ -213,14 +214,27 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
     /// Layers, not views: they add no accessibility element (the cursor's label is drawn the same way).
     private let text = CATextLayer()
     private let eyes = CALayer()
-    private let leftEye = CALayer()
-    private let rightEye = CALayer()
+    private let leftEye = PillEye()
+    private let rightEye = PillEye()
     private let glint = CAGradientLayer()
     private let font: NSFont
     /// The pill's width while it is up; nil while hidden or leaving.
     private var shownWidth: CGFloat?
     /// Bumped by every show and hide, so a finished exit or morph from before does not act on a newer state.
     private var generation = 0
+    /// Checks the user's real pointer 10 times a second, only while the pill is up.
+    private var dodgeTimer: Timer?
+
+    /// How clear the pill gets while the user's pointer is near, and how near counts.
+    nonisolated static let dodgedAlpha: CGFloat = 0.12
+    nonisolated static let dodgeDistance: CGFloat = 40
+
+    /// The pill's opacity for a pointer position: almost clear on the pill or within ``dodgeDistance`` of it.
+    nonisolated static func alpha(pointer: CGPoint, pill: CGRect) -> CGFloat {
+        let dx = max(pill.minX - pointer.x, 0, pointer.x - pill.maxX)
+        let dy = max(pill.minY - pointer.y, 0, pointer.y - pill.maxY)
+        return hypot(dx, dy) <= self.dodgeDistance ? self.dodgedAlpha : 1
+    }
 
     private var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -259,15 +273,9 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         self.text.foregroundColor = NSColor(white: 1, alpha: 0.96).cgColor
         self.text.alignmentMode = .left
         self.text.truncationMode = .end
-        for (eye, x) in [(self.leftEye, 0), (self.rightEye, Metrics.eyes.width - Metrics.eye.width)] {
-            eye.backgroundColor = NSColor.white.cgColor
-            eye.cornerRadius = Metrics.eye.width / 2
-            eye.frame = CGRect(origin: CGPoint(x: x, y: 0), size: Metrics.eye)
-            eye.shadowColor = PhantomCursorRenderer.Palette.accent.cgColor
-            eye.shadowOpacity = 0.9
-            eye.shadowRadius = 2.5
-            eye.shadowOffset = .zero
-            self.eyes.addSublayer(eye)
+        for (eye, x) in [(self.leftEye, 0), (self.rightEye, Metrics.eyes.width - Metrics.eye)] {
+            eye.root.frame = CGRect(x: x, y: 0, width: Metrics.eye, height: Metrics.eye)
+            self.eyes.addSublayer(eye.root)
         }
         self.glint.colors = [0, 0.42, 0].map { NSColor(white: 1, alpha: $0).cgColor }
         self.glint.startPoint = CGPoint(x: 0, y: 0.2)
@@ -319,7 +327,10 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
             height: size.height)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if appearing { self.stopAnimations() }
+        if appearing {
+            self.stopAnimations()
+            self.panel.alphaValue = 1
+        }
         self.text.contentsScale = screen.backingScaleFactor
         self.panel.setFrame(frame, display: false)
         self.container.frame = NSRect(origin: .zero, size: size)
@@ -338,6 +349,7 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
         if appearing {
             self.playEntrance()
             self.startIdle()
+            self.startDodging()
         } else if width != previous {
             self.morph(to: width, in: size)
             self.peek()
@@ -347,6 +359,8 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
     func hide(animated: Bool) {
         self.generation += 1
         self.shownWidth = nil
+        self.dodgeTimer?.invalidate()
+        self.dodgeTimer = nil
         guard animated, self.panel.isVisible else {
             self.stopAnimations()
             self.panel.orderOut(nil)
@@ -468,22 +482,51 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
     /// The eyes blink now and then and glance from side to side while the pill is up.
     private func startIdle() {
         guard !self.reduceMotion else { return }
-        for (eye, offset) in [(self.leftEye, 0.0), (self.rightEye, 0.04)] {
-            let blink = CAKeyframeAnimation(keyPath: "transform.scale.y")
-            blink.values = [1, 1, 0.1, 1, 1, 0.1, 1, 1]
-            blink.keyTimes = [0, 0.42, 0.45, 0.48, 0.86, 0.885, 0.91, 1]
-            blink.duration = 4.6
-            blink.timeOffset = offset
-            blink.repeatCount = .infinity
-            eye.add(blink, forKey: "blink")
+        // A blink squeezes the open eye shut and shows its closed lid, a small arc; once, then twice quickly.
+        let times: [NSNumber] = [0, 0.40, 0.43, 0.47, 0.50, 0.84, 0.86, 0.88, 0.90, 0.92, 0.94, 1]
+        let shut: [Bool] = [false, false, true, true, false, false, true, false, false, true, false, false]
+        func blink(_ keyPath: String, open: Double, closed: Double) -> CAKeyframeAnimation {
+            let animation = CAKeyframeAnimation(keyPath: keyPath)
+            animation.values = shut.map { $0 ? closed : open }
+            animation.keyTimes = times
+            animation.duration = 4.6
+            animation.repeatCount = .infinity
+            return animation
         }
         let glance = CAKeyframeAnimation(keyPath: "transform.translation.x")
-        glance.values = [0, 0, -1.8, -1.8, 1.8, 1.8, 0, 0]
+        glance.values = [0, 0, -1.6, -1.6, 1.6, 1.6, 0, 0]
         glance.keyTimes = [0, 0.18, 0.24, 0.44, 0.52, 0.72, 0.78, 1]
         glance.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: 7)
         glance.duration = 7
         glance.repeatCount = .infinity
-        self.eyes.add(glance, forKey: "glance")
+        for eye in [self.leftEye, self.rightEye] {
+            eye.open.add(blink("transform.scale.y", open: 1, closed: 0.12), forKey: "blink.squeeze")
+            eye.open.add(blink("opacity", open: 1, closed: 0), forKey: "blink.open")
+            eye.lid.add(blink("opacity", open: 0, closed: 1), forKey: "blink.lid")
+            eye.pupil.add(glance, forKey: "glance")
+        }
+    }
+
+    /// Fades the pill while the user's real pointer is near, so it never hides what they look at or aim for.
+    private func startDodging() {
+        guard self.dodgeTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dodge() }
+        }
+        timer.tolerance = 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        self.dodgeTimer = timer
+    }
+
+    private func dodge() {
+        guard self.shownWidth != nil else { return }
+        let pill = self.glass.frame.offsetBy(dx: self.panel.frame.minX, dy: self.panel.frame.minY)
+        let alpha = Self.alpha(pointer: NSEvent.mouseLocation, pill: pill)
+        guard abs(self.panel.alphaValue - alpha) > 0.01 else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.18
+            self.panel.animator().alphaValue = alpha
+        }
     }
 
     /// A new label: the eyes pop wide for a moment, as if they spotted something.
@@ -497,7 +540,8 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
     }
 
     private func stopAnimations() {
-        for layer in [self.container.layer, self.eyes, self.leftEye, self.rightEye, self.glint, self.text] {
+        let eyeLayers = [self.leftEye, self.rightEye].flatMap { [$0.open, $0.pupil, $0.lid] }
+        for layer in [self.container.layer, self.eyes, self.glint, self.text] + eyeLayers {
             layer?.removeAllAnimations()
         }
     }
@@ -525,5 +569,54 @@ final class ActivityPillPanelSurface: ActivityPillSurface {
     private static func hold(_ animation: CAAnimation) {
         animation.fillMode = .forwards
         animation.isRemovedOnCompletion = false
+    }
+}
+
+/// One of the pill's eyes: a white circle with a dark pupil that glances about, and a closed lid (a small arc, like
+/// a shut eye) that shows while it blinks.
+@MainActor
+private final class PillEye {
+    let root = CALayer()
+    /// The open eye (white and pupil); a blink squeezes it shut.
+    let open = CALayer()
+    let pupil = CAShapeLayer()
+    let lid = CAShapeLayer()
+
+    init() {
+        let size = ActivityPillPanelSurface.Metrics.eye
+        let bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        self.open.frame = bounds
+        let white = CAShapeLayer()
+        white.path = CGPath(ellipseIn: bounds, transform: nil)
+        white.fillColor = NSColor(white: 0.98, alpha: 1).cgColor
+        white.shadowColor = PhantomCursorRenderer.Palette.accent.cgColor
+        white.shadowOpacity = 0.8
+        white.shadowRadius = 2
+        white.shadowOffset = .zero
+        let pupilSize: CGFloat = 3.8
+        self.pupil.path = CGPath(
+            ellipseIn: CGRect(x: (size - pupilSize) / 2, y: size * 0.24, width: pupilSize, height: pupilSize),
+            transform: nil)
+        self.pupil.fillColor = NSColor(srgbRed: 0.07, green: 0.08, blue: 0.12, alpha: 1).cgColor
+        self.open.addSublayer(white)
+        self.open.addSublayer(self.pupil)
+
+        // The lower half of a circle (y grows upward here), drawn as a stroke: a shut eye.
+        let arc = CGMutablePath()
+        arc.addArc(
+            center: CGPoint(x: size / 2, y: size * 0.6),
+            radius: size * 0.42,
+            startAngle: .pi,
+            endAngle: 2 * .pi,
+            clockwise: false)
+        self.lid.path = arc
+        self.lid.strokeColor = NSColor(white: 0.98, alpha: 1).cgColor
+        self.lid.fillColor = nil
+        self.lid.lineWidth = 1.6
+        self.lid.lineCap = .round
+        self.lid.opacity = 0
+
+        self.root.addSublayer(self.open)
+        self.root.addSublayer(self.lid)
     }
 }

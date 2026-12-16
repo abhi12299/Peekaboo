@@ -262,6 +262,21 @@ extension ActivityPillTests {
         #expect(!surface.panel.isVisible)
     }
 
+    /// The pill gets out of the user's way: while their real pointer is on it or within 40 pt of it, it fades to
+    /// almost clear; farther away it is fully shown.
+    @Test(arguments: [
+        PointerCase(x: 200, y: 115, alpha: ActivityPillPanelSurface.dodgedAlpha),
+        PointerCase(x: 320, y: 115, alpha: ActivityPillPanelSurface.dodgedAlpha),
+        PointerCase(x: 200, y: 60, alpha: ActivityPillPanelSurface.dodgedAlpha),
+        PointerCase(x: 350, y: 115, alpha: 1),
+        PointerCase(x: 200, y: 40, alpha: 1),
+    ])
+    func `the pill fades while the pointer is near it`(_ item: PointerCase) {
+        let pill = CGRect(x: 120, y: 100, width: 160, height: 30)
+
+        #expect(ActivityPillPanelSurface.alpha(pointer: CGPoint(x: item.x, y: item.y), pill: pill) == item.alpha)
+    }
+
     /// A suppress request hides the pill (also one made during the suppression) until the release request.
     @Test
     func `suppress and release requests hide and restore the pill`() {
@@ -309,6 +324,13 @@ extension ActivityPillTests {
 
         #expect(made == 0)
     }
+}
+
+struct PointerCase: Sendable, CustomTestStringConvertible {
+    let x: CGFloat
+    let y: CGFloat
+    let alpha: CGFloat
+    var testDescription: String { "pointer at \(self.x), \(self.y)" }
 }
 
 @MainActor
